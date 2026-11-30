@@ -177,9 +177,10 @@ object OfflineMapPackManager {
             val uniqueCoords = coords.distinct()
             val total = uniqueCoords.size
             var done = 0
-            val sem = Semaphore(4)
+            // Polite concurrency: 2 for OpenStreetMap, 4 for Esri ArcGIS CDN
+            val sem = Semaphore(if (style == "dark") 4 else 2)
 
-            onProgress("Downloading $total tiles (${if (style == "dark") "Dark OLED" else "Daylight"})...")
+            onProgress("Downloading $total tiles (${if (style == "dark") "Dark OLED" else "OpenStreetMap"})...")
 
             val downloaded = coroutineScope {
                 uniqueCoords.map { (z, x, y) ->
@@ -256,15 +257,18 @@ object OfflineMapPackManager {
     }
 
     private fun fetchTileBytes(style: String, z: Int, x: Int, y: Int): ByteArray? {
-        val sub = listOf("a", "b", "c", "d")[(x + y) and 3]
-        val primaryUrl = if (style == "dark") {
-            "https://$sub.basemaps.cartocdn.com/dark_all/$z/$x/$y.png"
+        return if (style == "dark") {
+            // Esri World Dark Gray Base (free, no API key, note {z}/{y}/{x} tile order)
+            val arcDark = "https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/$z/$y/$x"
+            val arcStreet = "https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/$z/$y/$x"
+            downloadUrl(arcDark) ?: downloadUrl(arcStreet)
         } else {
-            "https://$sub.basemaps.cartocdn.com/rastertiles/voyager/$z/$x/$y.png"
+            // OpenStreetMap standard tiles (richest parks/paths/streets for running, free, no API key)
+            // with Esri World Street Map fallback
+            val osmUrl = "https://tile.openstreetmap.org/$z/$x/$y.png"
+            val arcStreet = "https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/$z/$y/$x"
+            downloadUrl(osmUrl) ?: downloadUrl(arcStreet)
         }
-        val fallbackUrl = "https://tile.openstreetmap.org/$z/$x/$y.png"
-
-        return downloadUrl(primaryUrl) ?: downloadUrl(fallbackUrl)
     }
 
     private fun downloadUrl(urlStr: String): ByteArray? {
