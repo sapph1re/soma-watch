@@ -6,5 +6,6 @@
 -keep class com.aisling.somawatch.NoiseComplicationService { *; }
 -keep class com.aisling.somawatch.OtaInstallReceiver { *; }
 -keep class com.aisling.somawatch.PackageReplacedReceiver { *; }
+-keep class com.aisling.somawatch.BootCompletedReceiver { *; }
 -keep class com.aisling.somawatch.WearMainActivity { *; }
 -dontwarn com.google.android.gms.**

@@ -121,12 +121,22 @@ object SomaBiometricsEngine : SensorEventListener {
     private var lastHrEventElapsedMs = 0L
     private var lastSensorReregisterMs = 0L
 
-    // Auto-workout detection & passive HRR tracking
+    // Auto-workout detection, pre-buffer backdating, idle-tail trimming & passive HRR tracking
+    private data class PreEffortSample(val elapsedMs: Long, val hr: Int, val zone: Int)
+    private val preEffortBuffer = ArrayDeque<PreEffortSample>(220)
+    private var effortStartElapsedMs = 0L
+    private var lastEffortSeenElapsedMs = 0L
+    private var isForegroundUiVisible = false
+    private var sensorsInBatchedMode = false
+
     private var rollingAccelMag = 0.0
     @Volatile
     private var lastSignificantMoveElapsedMs = 0L
-    private var activeEffortSeconds = 0
     private var autoIdleSeconds = 0
+    private var lastActiveEffortElapsedSec = 0
+    private var lastActiveHrSum = 0L
+    private var lastActiveHrCount = 0L
+    private var lastActiveZone1Sec = 0
     private var lastAutoSuggestMs = 0L
     private var passivePeakHr = 0
     private var passiveHighHrSec = 0
@@ -146,8 +156,22 @@ object SomaBiometricsEngine : SensorEventListener {
         SomaBiometricsStore.setAutoDetectEnabled(ctx, enabled)
         _state.update { it.copy(autoDetectEnabled = enabled) }
         if (!enabled) {
-            activeEffortSeconds = 0
+            effortStartElapsedMs = 0L
+            lastEffortSeenElapsedMs = 0L
+            preEffortBuffer.clear()
             _state.update { it.copy(autoWorkoutSuggestion = null) }
+        }
+    }
+
+    fun setForegroundUiVisible(context: Context, visible: Boolean) {
+        val ctx = context.applicationContext
+        isForegroundUiVisible = visible
+        if (_state.value.phase != WorkoutPhase.IDLE) return
+        if (visible) {
+            startPassiveMonitoring(ctx, batched = false)
+        } else if (SomaMonitorService.isRunning || SomaBiometricsStore.isAutoDetectEnabled(ctx)) {
+            // Switch to hardware-FIFO wake-up batched HR mode so Auto-Cardio works reliably on watch face
+            startPassiveMonitoring(ctx, batched = true)
         }
     }
 
@@ -165,11 +189,11 @@ object SomaBiometricsEngine : SensorEventListener {
         }
     }
 
-    fun startPassiveMonitoring(context: Context) {
+    fun startPassiveMonitoring(context: Context, batched: Boolean = !isForegroundUiVisible) {
         val ctx = context.applicationContext
         init(ctx)
-        if (!_state.value.isSensorActive) {
-            registerSensors(ctx)
+        if (!_state.value.isSensorActive || sensorsInBatchedMode != batched) {
+            registerSensors(ctx, batched = batched)
         }
         startPassiveObserver(ctx)
     }
@@ -196,15 +220,16 @@ object SomaBiometricsEngine : SensorEventListener {
                 val nowElapsed = SystemClock.elapsedRealtime()
 
                 // Watchdog: if HR sensor stalled in background while active, re-register
+                val stallTimeoutMs = if (sensorsInBatchedMode) 45_000L else 30_000L
                 if (s.phase == WorkoutPhase.IDLE &&
                     s.isSensorActive &&
                     lastHrEventElapsedMs > 0L &&
-                    nowElapsed - lastHrEventElapsedMs > 30_000L &&
-                    nowElapsed - lastSensorReregisterMs >= 30_000L
+                    nowElapsed - lastHrEventElapsedMs > stallTimeoutMs &&
+                    nowElapsed - lastSensorReregisterMs >= 35_000L
                 ) {
                     lastSensorReregisterMs = nowElapsed
-                    Log.w(TAG, "No passive HR event for >30s; re-registering sensors")
-                    registerSensors(ctx)
+                    Log.w(TAG, "No passive HR event for >${stallTimeoutMs / 1000}s; re-registering sensors (batched=$sensorsInBatchedMode)")
+                    registerSensors(ctx, batched = !isForegroundUiVisible)
                 }
 
                 // Periodic telemetry sync to OnePlus 15 SQLite DB (every 3 minutes when HR/HRV present)
@@ -241,7 +266,8 @@ object SomaBiometricsEngine : SensorEventListener {
                 }
 
                 if (s.phase != WorkoutPhase.IDLE) {
-                    activeEffortSeconds = 0
+                    effortStartElapsedMs = 0L
+                    lastEffortSeenElapsedMs = 0L
                     passiveRecoveryActive = false
                     continue
                 }
@@ -253,23 +279,9 @@ object SomaBiometricsEngine : SensorEventListener {
                     _state.update { it.copy(isMovingActively = movingRecently) }
                 }
 
-                // 1) Auto-Cardio detection: sustained Zone 2+ effort (>=58% maxHr with movement, or >=64% with recent motion)
-                val effortThreshold = (s.weekly.maxHr * 0.58f).roundToInt()
-                val clearZone2Hr = (s.weekly.maxHr * 0.63f).roundToInt()
-                val recentLightMotion = lastSignificantMoveElapsedMs > 0L && nowElapsed - lastSignificantMoveElapsedMs <= 45_000L
-                val isCardioEffort = (hr >= effortThreshold && movingRecently) || (hr >= clearZone2Hr && recentLightMotion)
-
-                if (SomaBiometricsStore.isAutoDetectEnabled(ctx) && isCardioEffort) {
-                    activeEffortSeconds += 2
-                    if (activeEffortSeconds >= 36 && now - lastAutoSuggestMs > 10 * 60 * 1000L) {
-                        activeEffortSeconds = 0
-                        lastAutoSuggestMs = now
-                        Log.i(TAG, "Auto-Cardio triggered at $hr BPM (Zone ${computeZone(hr, s.weekly.maxHr)})")
-                        vibrateDouble(ctx)
-                        startWorkout(ctx, autoStarted = true)
-                    }
-                } else {
-                    activeEffortSeconds = (activeEffortSeconds - 1).coerceAtLeast(0)
+                // 1) Wall-clock Auto-Cardio fallback check (also evaluated directly on each HR sensor event!)
+                if (hr in 40..230 && lastHrEventElapsedMs > 0L && nowElapsed - lastHrEventElapsedMs <= 25_000L) {
+                    evaluateAutoCardioSample(ctx, hr, nowElapsed)
                 }
 
                 // 2) Passive background HRR-1 / HRR-2 after spontaneous exertion (HR >= 110 BPM for >= 24s)
@@ -308,36 +320,165 @@ object SomaBiometricsEngine : SensorEventListener {
         }
     }
 
+    /**
+     * Wall-clock Auto-Cardio evaluator called directly on every HR sensor event (including wake-up
+     * batched samples flushed while on the watch face) so Doze never stalls workout detection.
+     */
+    @Synchronized
+    private fun evaluateAutoCardioSample(ctx: Context, hr: Int, sampleElapsedMs: Long) {
+        val s = _state.value
+        if (s.phase != WorkoutPhase.IDLE) return
+        if (!SomaBiometricsStore.isAutoDetectEnabled(ctx)) return
+        if (hr !in 40..230) return
+
+        val maxHr = s.weekly.maxHr
+        val zone = computeZone(hr, maxHr)
+
+        // Maintain rolling 3.5-minute pre-effort buffer (deduped to >=1s spacing)
+        if (preEffortBuffer.isEmpty() || sampleElapsedMs - preEffortBuffer.last().elapsedMs >= 1000L) {
+            preEffortBuffer.addLast(PreEffortSample(sampleElapsedMs, hr, zone))
+            while (preEffortBuffer.size > 210 || (preEffortBuffer.isNotEmpty() && sampleElapsedMs - preEffortBuffer.first().elapsedMs > 210_000L)) {
+                preEffortBuffer.removeFirst()
+            }
+        }
+
+        val zone2Threshold = (maxHr * 0.60f).roundToInt()
+        val strongZone2Threshold = (maxHr * 0.66f).roundToInt()
+        val movingRecently = (lastSignificantMoveElapsedMs > 0L && sampleElapsedMs - lastSignificantMoveElapsedMs <= 30_000L) ||
+            rollingAccelMag > 0.55
+
+        if (hr >= zone2Threshold) {
+            if (effortStartElapsedMs == 0L || (lastEffortSeenElapsedMs > 0L && sampleElapsedMs - lastEffortSeenElapsedMs > 25_000L)) {
+                effortStartElapsedMs = sampleElapsedMs
+            }
+            lastEffortSeenElapsedMs = sampleElapsedMs
+
+            val sustainedSec = ((sampleElapsedMs - effortStartElapsedMs) / 1000L).toInt()
+            val shouldTrigger = sustainedSec >= 90 || (sustainedSec >= 60 && hr >= strongZone2Threshold && movingRecently)
+            val nowWallMs = System.currentTimeMillis()
+            if (shouldTrigger && nowWallMs - lastAutoSuggestMs > 8 * 60 * 1000L) {
+                lastAutoSuggestMs = nowWallMs
+                val warmupThreshold = (maxHr * 0.55f).roundToInt()
+                // Include up to 30s of continuous warm-up (>=55% maxHr) leading directly into Zone 2
+                var backdateStartMs = effortStartElapsedMs
+                val bufSnapshot = preEffortBuffer.toList()
+                for (i in bufSnapshot.indices.reversed()) {
+                    val pt = bufSnapshot[i]
+                    if (pt.elapsedMs >= effortStartElapsedMs) continue
+                    if (effortStartElapsedMs - pt.elapsedMs > 30_000L) break
+                    if (pt.hr >= warmupThreshold) {
+                        backdateStartMs = pt.elapsedMs
+                    } else {
+                        break
+                    }
+                }
+                val preSamples = bufSnapshot.filter { it.elapsedMs >= backdateStartMs }
+                effortStartElapsedMs = 0L
+                lastEffortSeenElapsedMs = 0L
+                preEffortBuffer.clear()
+
+                Log.i(TAG, "Auto-Cardio triggered at $hr BPM (Z$zone) after ${sustainedSec}s; backdating ${preSamples.size} samples")
+                vibrateDouble(ctx)
+                startWorkout(ctx, autoStarted = true, preBuffer = preSamples)
+            }
+        } else if (lastEffortSeenElapsedMs > 0L && sampleElapsedMs - lastEffortSeenElapsedMs > 25_000L) {
+            effortStartElapsedMs = 0L
+            lastEffortSeenElapsedMs = 0L
+        }
+    }
+
     fun startWorkout(context: Context, autoStarted: Boolean = false) {
+        startWorkout(context, autoStarted = autoStarted, preBuffer = emptyList())
+    }
+
+    private fun startWorkout(
+        context: Context,
+        autoStarted: Boolean,
+        preBuffer: List<PreEffortSample>
+    ) {
         val ctx = context.applicationContext
         init(ctx)
-        registerSensors(ctx)
+        registerSensors(ctx, batched = false)
 
         lastHrSum = 0L
         lastHrCount = 0L
         autoIdleSeconds = 0
+        lastActiveEffortElapsedSec = 0
+        lastActiveHrSum = 0L
+        lastActiveHrCount = 0L
+        lastActiveZone1Sec = 0
         ibiWindowMs.clear()
         continuousHrrTracker.reset()
 
+        // Retroactively credit pre-buffer (Samsung-Health-style backdating for Auto-Cardio)
+        var preElapsedSec = 0
+        var preZ1Sec = 0
+        var preZ2Sec = 0
+        var preZ3Sec = 0
+        var preVigSec = 0
+        var prePeakHr = 0
+        val preHistory = mutableListOf<Int>()
+
+        if (preBuffer.size >= 2) {
+            val startMs = preBuffer.first().elapsedMs
+            val endMs = preBuffer.last().elapsedMs
+            preElapsedSec = ((endMs - startMs) / 1000L).toInt().coerceIn(0, 210)
+            for (i in 1 until preBuffer.size) {
+                val prev = preBuffer[i - 1]
+                val cur = preBuffer[i]
+                val dtSec = ((cur.elapsedMs - prev.elapsedMs) / 1000L).toInt().coerceIn(1, 15)
+                val hr = cur.hr
+                prePeakHr = maxOf(prePeakHr, hr)
+                lastHrSum += hr.toLong() * dtSec
+                lastHrCount += dtSec.toLong()
+                when (cur.zone) {
+                    1 -> preZ1Sec += dtSec
+                    2 -> preZ2Sec += dtSec
+                    3 -> preZ3Sec += dtSec
+                    4, 5 -> preVigSec += dtSec
+                }
+                if (preHistory.isEmpty() || i % 2 == 0) {
+                    preHistory.add(hr)
+                }
+            }
+            if (preZ2Sec > 0) SomaBiometricsStore.addZoneSeconds(ctx, 2, preZ2Sec.toLong())
+            if (preZ3Sec > 0) SomaBiometricsStore.addZoneSeconds(ctx, 3, preZ3Sec.toLong())
+            if (preVigSec > 0) SomaBiometricsStore.addZoneSeconds(ctx, 4, preVigSec.toLong())
+            lastActiveEffortElapsedSec = preElapsedSec
+            lastActiveHrSum = lastHrSum
+            lastActiveHrCount = lastHrCount
+            lastActiveZone1Sec = preZ1Sec
+        }
+
+        val refreshedWeekly = SomaBiometricsStore.load(ctx)
+
         _state.update { cur ->
             val initialHr = cur.currentHr
+            val seedPeak = maxOf(initialHr, prePeakHr)
+            val seedAvg = if (lastHrCount > 0L) (lastHrSum / lastHrCount).toInt() else initialHr
+            val seedHistory = when {
+                preHistory.isNotEmpty() -> preHistory.takeLast(90)
+                initialHr > 30 -> listOf(initialHr)
+                else -> emptyList()
+            }
             cur.copy(
                 phase = WorkoutPhase.ACTIVE,
                 wasAutoStarted = autoStarted,
                 autoWorkoutSuggestion = null,
-                elapsedSeconds = 0,
-                peakHr = initialHr,
-                avgHr = initialHr,
-                sessionZone1Sec = 0,
-                sessionZone2Sec = 0,
-                sessionZone3Sec = 0,
-                sessionVigorousSec = 0,
-                hrHistory = if (initialHr > 30) listOf(initialHr) else emptyList(),
+                elapsedSeconds = preElapsedSec,
+                peakHr = seedPeak,
+                avgHr = seedAvg,
+                sessionZone1Sec = preZ1Sec,
+                sessionZone2Sec = preZ2Sec,
+                sessionZone3Sec = preZ3Sec,
+                sessionVigorousSec = preVigSec,
+                hrHistory = seedHistory,
                 recoveryStartHr = 0,
                 recoveryElapsedSec = 0,
                 hrr1Drop = null,
                 hrr2Drop = null,
-                sessionRecoveryBouts = emptyList()
+                sessionRecoveryBouts = emptyList(),
+                weekly = refreshedWeekly
             )
         }
 
@@ -362,7 +503,7 @@ object SomaBiometricsEngine : SensorEventListener {
         }
     }
 
-    fun finishWorkoutNow(context: Context) {
+    fun finishWorkoutNow(context: Context, trimIdleTail: Boolean = false) {
         val ctx = context.applicationContext
         tickerJob?.cancel()
         tickerJob = null
@@ -378,14 +519,38 @@ object SomaBiometricsEngine : SensorEventListener {
             SomaBiometricsStore.saveLastHrr(ctx, snapshotBeforeSave.hrr1Drop, snapshotBeforeSave.hrr2Drop)
         }
         val refreshedWeekly = SomaBiometricsStore.load(ctx)
+
+        // Trim resting Zone-1 tail when Auto-Stop ended the workout after 5 idle minutes so
+        // workout duration and average HR aren't diluted by post-workout sitting/walking.
+        val shouldTrim = trimIdleTail &&
+            lastActiveEffortElapsedSec >= 30 &&
+            snapshotBeforeSave.elapsedSeconds > lastActiveEffortElapsedSec
+        val finalElapsed = if (shouldTrim) lastActiveEffortElapsedSec else snapshotBeforeSave.elapsedSeconds
+        val finalZone1 = if (shouldTrim) lastActiveZone1Sec else snapshotBeforeSave.sessionZone1Sec
+        val finalAvgHr = if (shouldTrim && lastActiveHrCount > 0L) {
+            (lastActiveHrSum / lastActiveHrCount).toInt()
+        } else {
+            snapshotBeforeSave.avgHr
+        }
+        if (shouldTrim) {
+            val trimmedSec = snapshotBeforeSave.elapsedSeconds - finalElapsed
+            Log.i(TAG, "Trimmed ${trimmedSec}s idle tail on Auto-Stop (duration=${finalElapsed}s, avgHr=$finalAvgHr)")
+        }
+
         _state.update {
             it.copy(
                 phase = WorkoutPhase.SUMMARY,
+                elapsedSeconds = finalElapsed,
+                sessionZone1Sec = finalZone1,
+                avgHr = finalAvgHr,
                 weekly = refreshedWeekly
             )
         }
         requestComplicationUpdate(ctx)
         syncSummaryToPhone(ctx, _state.value)
+        if (!isForegroundUiVisible) {
+            registerSensors(ctx, batched = true)
+        }
     }
 
     fun dismissSummary() {
@@ -412,42 +577,58 @@ object SomaBiometricsEngine : SensorEventListener {
         }
     }
 
-    private fun registerSensors(ctx: Context) {
+    private fun registerSensors(ctx: Context, batched: Boolean = false) {
         val sm = ctx.getSystemService(Context.SENSOR_SERVICE) as SensorManager
         sensorManager = sm
+        sensorsInBatchedMode = batched
         sm.unregisterListener(this)
         val mainHandler = Handler(Looper.getMainLooper())
         var registeredAny = false
 
-        val hrSensor = sm.getDefaultSensor(Sensor.TYPE_HEART_RATE)
-        if (hrSensor != null) {
-            val ok = sm.registerListener(this, hrSensor, SensorManager.SENSOR_DELAY_FASTEST, mainHandler)
-            Log.i(TAG, "Registered TYPE_HEART_RATE (${hrSensor.name}): $ok")
-            registeredAny = registeredAny || ok
-        }
-
-        // Scan ALL sensors so non-wakeup vendor sensors (Samsung HR Raw 69682, TYPE_HEART_BEAT 31) are found!
         val allSensors = sm.getSensorList(Sensor.TYPE_ALL)
-        val heartBeatSensor = allSensors.firstOrNull { it.type == Sensor.TYPE_HEART_BEAT }
-        if (heartBeatSensor != null) {
-            val ok = sm.registerListener(this, heartBeatSensor, SensorManager.SENSOR_DELAY_FASTEST, mainHandler)
-            Log.i(TAG, "Registered TYPE_HEART_BEAT (${heartBeatSensor.name}): $ok")
+        val wakeUpHr = sm.getSensorList(Sensor.TYPE_HEART_RATE).firstOrNull { it.isWakeUpSensor }
+        val defaultHr = sm.getDefaultSensor(Sensor.TYPE_HEART_RATE)
+        val hrSensor = if (batched && wakeUpHr != null) wakeUpHr else (defaultHr ?: wakeUpHr)
+
+        if (hrSensor != null) {
+            val ok = if (batched) {
+                // Hardware FIFO batching (10s max report latency) lets wake-up HR sensor pull CPU out of Doze
+                // on the watch face without holding a battery-draining permanent WakeLock!
+                sm.registerListener(this, hrSensor, SensorManager.SENSOR_DELAY_NORMAL, 10_000_000, mainHandler)
+            } else {
+                sm.registerListener(this, hrSensor, SensorManager.SENSOR_DELAY_FASTEST, mainHandler)
+            }
+            Log.i(TAG, "Registered TYPE_HEART_RATE (${hrSensor.name}, wakeup=${hrSensor.isWakeUpSensor}, batched=$batched): $ok")
             registeredAny = registeredAny || ok
         }
 
-        val rawSensor = allSensors.firstOrNull {
-            it.type == SAMSUNG_HR_RAW_TYPE || it.stringType.contains("hr_raw", ignoreCase = true)
-        }
-        if (rawSensor != null) {
-            val ok = sm.registerListener(this, rawSensor, SensorManager.SENSOR_DELAY_FASTEST, mainHandler)
-            Log.i(TAG, "Registered Samsung HR Raw (${rawSensor.type} / ${rawSensor.name}): $ok")
-            registeredAny = registeredAny || ok
+        // Only stream high-rate IBI / raw PPG when app UI is visible or workout is active (saves battery in background)
+        if (!batched) {
+            val heartBeatSensor = allSensors.firstOrNull { it.type == Sensor.TYPE_HEART_BEAT }
+            if (heartBeatSensor != null) {
+                val ok = sm.registerListener(this, heartBeatSensor, SensorManager.SENSOR_DELAY_FASTEST, mainHandler)
+                Log.i(TAG, "Registered TYPE_HEART_BEAT (${heartBeatSensor.name}): $ok")
+                registeredAny = registeredAny || ok
+            }
+
+            val rawSensor = allSensors.firstOrNull {
+                it.type == SAMSUNG_HR_RAW_TYPE || it.stringType.contains("hr_raw", ignoreCase = true)
+            }
+            if (rawSensor != null) {
+                val ok = sm.registerListener(this, rawSensor, SensorManager.SENSOR_DELAY_FASTEST, mainHandler)
+                Log.i(TAG, "Registered Samsung HR Raw (${rawSensor.type} / ${rawSensor.name}): $ok")
+                registeredAny = registeredAny || ok
+            }
         }
 
-        // Linear acceleration for dynamic/strength workout auto-detection (push-ups, squats, etc.)
+        // Linear acceleration for dynamic/strength workout auto-detection (batched in background)
         val accel = sm.getDefaultSensor(Sensor.TYPE_LINEAR_ACCELERATION)
         if (accel != null) {
-            sm.registerListener(this, accel, SensorManager.SENSOR_DELAY_NORMAL, mainHandler)
+            if (batched) {
+                sm.registerListener(this, accel, SensorManager.SENSOR_DELAY_NORMAL, 5_000_000, mainHandler)
+            } else {
+                sm.registerListener(this, accel, SensorManager.SENSOR_DELAY_NORMAL, mainHandler)
+            }
         }
 
         _state.update { it.copy(isSensorActive = registeredAny) }
@@ -482,7 +663,7 @@ object SomaBiometricsEngine : SensorEventListener {
                         ) {
                             lastSensorReregisterMs = nowElapsedMs
                             Log.w(TAG, "No HR sensor event for >15s during workout; re-registering sensors")
-                            registerSensors(ctx)
+                            registerSensors(ctx, batched = false)
                         }
 
                         val zone = if (hrFresh) computeZone(hr, snap.weekly.maxHr) else 0
@@ -530,19 +711,23 @@ object SomaBiometricsEngine : SensorEventListener {
                         if ((newElapsed / 30) != (prevElapsed / 30)) {
                             requestComplicationUpdate(ctx)
                         }
-                        if (snap.wasAutoStarted) {
-                            val movingRecently = (lastSignificantMoveElapsedMs > 0L && nowElapsedMs - lastSignificantMoveElapsedMs <= 30_000L) ||
-                                rollingAccelMag > 0.45
-                            val lowHrThreshold = (snap.weekly.maxHr * 0.55f).roundToInt()
-                            if (hr in 35 until lowHrThreshold && !movingRecently) {
-                                autoIdleSeconds += deltaSec
-                                if (autoIdleSeconds >= 300) {
-                                    Log.i(TAG, "Auto-Cardio resting for 5m; auto-finishing workout")
-                                    finishWorkoutNow(ctx)
-                                    return@launch
-                                }
-                            } else if (hr >= lowHrThreshold || movingRecently) {
-                                autoIdleSeconds = 0
+                        // Track last moment of real cardio effort (Zone 2+ or strong running motion)
+                        // so Auto-Stop can cleanly trim the 5-minute resting idle tail.
+                        val zone2Threshold = (snap.weekly.maxHr * 0.60f).roundToInt()
+                        val activelyExercising = (hrFresh && hr >= zone2Threshold) || rollingAccelMag > 1.8
+                        if (activelyExercising) {
+                            lastActiveEffortElapsedSec = newElapsed
+                            lastActiveHrSum = lastHrSum
+                            lastActiveHrCount = lastHrCount
+                            lastActiveZone1Sec = _state.value.sessionZone1Sec
+                            autoIdleSeconds = 0
+                        } else if (snap.wasAutoStarted && hr in 35 until zone2Threshold) {
+                            // Casual wrist gestures / walking home in Zone 1 do NOT reset idle countdown!
+                            autoIdleSeconds += deltaSec
+                            if (autoIdleSeconds >= 300) {
+                                Log.i(TAG, "Auto-Cardio below Zone 2 for 5m; auto-finishing workout & trimming idle tail")
+                                finishWorkoutNow(ctx, trimIdleTail = true)
+                                return@launch
                             }
                         }
                     }
@@ -603,6 +788,11 @@ object SomaBiometricsEngine : SensorEventListener {
             Sensor.TYPE_HEART_RATE -> {
                 val hr = values[0].roundToInt()
                 if (hr in 35..230) {
+                    val sampleElapsedMs = if (event.timestamp > 0L) {
+                        event.timestamp / 1_000_000L
+                    } else {
+                        SystemClock.elapsedRealtime()
+                    }
                     lastHrEventElapsedMs = SystemClock.elapsedRealtime()
                     _state.update { s ->
                         s.copy(
@@ -611,8 +801,13 @@ object SomaBiometricsEngine : SensorEventListener {
                             isSensorActive = true
                         )
                     }
+                    appContext?.let { ctx ->
+                        if (_state.value.phase == WorkoutPhase.IDLE) {
+                            evaluateAutoCardioSample(ctx, hr, sampleElapsedMs)
+                        }
+                    }
                     // Fallback RR-interval HRV estimator from continuous 1 Hz HR stream when raw IBI isn't emitting yet
-                    if (!hasRealIbi && values[0] > 35f) {
+                    if (!hasRealIbi && !sensorsInBatchedMode && values[0] > 35f) {
                         pushEstimatedRrFromHr(60_000.0 / values[0].toDouble())
                     }
                 }

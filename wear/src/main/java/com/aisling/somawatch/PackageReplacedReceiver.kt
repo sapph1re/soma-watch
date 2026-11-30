@@ -54,6 +54,13 @@ class PackageReplacedReceiver : BroadcastReceiver() {
             ).requestUpdateAll()
         }
 
+        // Re-arm passive background Auto-Cardio & Noise monitor immediately after OTA update
+        runCatching {
+            if (SomaBiometricsStore.isAutoDetectEnabled(context) || SomaMonitorService.hasMicPermission(context)) {
+                SomaMonitorService.start(context.applicationContext)
+            }
+        }
+
         // Try direct launch (succeeds if exempted from BAL)
         runCatching { context.startActivity(launchIntent) }
             .onFailure { Log.w(TAG, "Direct BAL launch restricted: ${it.localizedMessage}") }

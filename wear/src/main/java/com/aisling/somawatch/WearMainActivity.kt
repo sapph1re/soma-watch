@@ -186,7 +186,7 @@ class WearMainActivity : ComponentActivity() {
         super.onResume()
         SomaWearState.refreshPendingAudio(this)
         if (hasHrPermission(this)) {
-            SomaBiometricsEngine.startPassiveMonitoring(this)
+            SomaBiometricsEngine.setForegroundUiVisible(this, true)
         }
         SomaNoiseMonitor.startForegroundPreview(this)
         if (SomaBiometricsEngine.state.value.phase == WorkoutPhase.IDLE &&
@@ -204,6 +204,7 @@ class WearMainActivity : ComponentActivity() {
     override fun onStop() {
         super.onStop()
         SomaNoiseMonitor.stopForegroundPreview()
+        SomaBiometricsEngine.setForegroundUiVisible(this, false)
         SomaBiometricsEngine.stopPassiveMonitoringIfIdle()
     }
 }
@@ -1005,10 +1006,10 @@ private fun MainDashboardView(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "WEEKLY CARDIO",
+                            text = "7-DAY CARDIO",
                             color = SomaColors.TextSecondary,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
                             letterSpacing = 0.8.sp
                         )
                         Box(
@@ -1030,13 +1031,13 @@ private fun MainDashboardView(
                             Text(
                                 text = if (bio.autoDetectEnabled) "AUTO ON" else "AUTO OFF",
                                 color = if (bio.autoDetectEnabled) SomaColors.Emerald else SomaColors.TextMuted,
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.Bold
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium
                             )
                         }
                     }
 
-                    // Blueprint Cardio Load Progress Bar (Z2×1.0 + Z3×1.5 + Z4-5×2.0)
+                    // Rolling 7-Day Blueprint Cardio Load Progress Bar (Z2×1.0 + Z3×1.5 + Z4-5×2.0)
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -1044,16 +1045,16 @@ private fun MainDashboardView(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = "Blueprint Load",
+                                text = "7D Blueprint Load",
                                 color = SomaColors.TextPrimary,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.SemiBold
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium
                             )
                             Text(
-                                text = "${w.cardioLoadMinutes} / ${w.cardioLoadGoalMin} eq",
+                                text = "${w.cardioLoadMinutes} / ${w.cardioLoadGoalMin}",
                                 color = SomaColors.Cyan,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.ExtraBold,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold,
                                 style = TextStyle(fontFeatureSettings = "tnum")
                             )
                         }
@@ -1385,11 +1386,17 @@ private fun ActiveWorkoutScreen(
         label = "workoutZoneColor"
     )
     val hrFraction by animateFloatAsState(
-        targetValue = if (bio.currentHr > 0) (bio.currentHr.toFloat() / bio.weekly.maxHr.toFloat()).coerceIn(0.15f, 1f) else 0.1f,
+        targetValue = if (bio.currentHr > 0) (bio.currentHr.toFloat() / bio.weekly.maxHr.toFloat()).coerceIn(0.12f, 1f) else 0.08f,
         animationSpec = tween(300),
         label = "hrRingProgress"
     )
     val clockText = rememberCurrentClockText(bio.elapsedSeconds)
+    val totalActiveSec = (bio.sessionZone2Sec + bio.sessionZone3Sec + bio.sessionVigorousSec).coerceAtLeast(1)
+    val ringDenomSec = maxOf(bio.elapsedSeconds, totalActiveSec, 60).toFloat()
+
+    val z2Min = bio.sessionZone2Sec / 60
+    val z3Min = bio.sessionZone3Sec / 60
+    val vigMin = bio.sessionVigorousSec / 60
 
     Box(
         modifier = Modifier
@@ -1407,118 +1414,116 @@ private fun ActiveWorkoutScreen(
             endAngle = 270f,
             indicatorColor = activeZoneColor,
             trackColor = Color(0xFF151C28),
-            strokeWidth = 5.dp
+            strokeWidth = 4.5.dp
         )
 
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 16.dp, vertical = 10.dp),
+                .padding(horizontal = 14.dp, vertical = 10.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.SpaceBetween
         ) {
-            // Top: Current Watch Time (compact) + Elapsed Run Time + Zone Pill
+            // Top: Crisp Watch Clock + Large Run Timer (lighter weight, larger size for running legibility)
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Text(
-                    text = clockText,
+                    text = if (bio.wasAutoStarted) "$clockText • AUTO" else clockText,
                     color = SomaColors.TextSecondary,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Bold,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Normal,
                     style = TextStyle(fontFeatureSettings = "tnum")
                 )
                 Text(
                     text = formatDuration(bio.elapsedSeconds),
                     color = SomaColors.TextPrimary,
-                    fontSize = 20.sp,
-                    fontWeight = FontWeight.ExtraBold,
+                    fontSize = 25.sp,
+                    fontWeight = FontWeight.Medium,
                     style = TextStyle(fontFeatureSettings = "tnum")
-                )
-                Text(
-                    text = if (bio.wasAutoStarted) "AUTO • ${zoneLabel(bio.currentZone)}" else zoneLabel(bio.currentZone),
-                    color = activeZoneColor,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    maxLines = 1
                 )
             }
 
-            // Middle: Giant Glanceable BPM + Live HRV + Sparkline Graph + Blueprint Load
+            // Middle: Giant Open-Weight BPM + Zone + Circular Zone Progress Rings (matching Complication UX!)
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 Row(
-                    verticalAlignment = Alignment.Bottom,
+                    verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.Center
                 ) {
                     Text(
                         text = if (bio.currentHr > 0) "${bio.currentHr}" else "--",
                         color = SomaColors.TextPrimary,
-                        fontSize = 40.sp,
-                        fontWeight = FontWeight.Black,
+                        fontSize = 52.sp,
+                        fontWeight = FontWeight.Medium,
                         style = TextStyle(fontFeatureSettings = "tnum")
                     )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Column(modifier = Modifier.padding(bottom = 5.dp)) {
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Column(horizontalAlignment = Alignment.Start) {
                         Text(
-                            text = "BPM",
+                            text = if (bio.currentZone in 1..5) "Z${bio.currentZone}" else "BPM",
                             color = activeZoneColor,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold
+                            fontSize = 19.sp,
+                            fontWeight = FontWeight.SemiBold
                         )
                         Text(
-                            text = bio.currentHrvMs?.let { "HRV ${it}ms" } ?: "HRV --",
+                            text = bio.currentHrvMs?.let { "${it}ms" } ?: "HRV --",
                             color = SomaColors.Cyan,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Normal,
                             style = TextStyle(fontFeatureSettings = "tnum")
                         )
                     }
                 }
 
-                Spacer(modifier = Modifier.height(2.dp))
+                // 3 Circular Zone Progress Rings (Z2, Z3, Z4+) — instant visual recognition matching Complication!
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    WorkoutZoneRing(
+                        label = "Z2",
+                        minutes = z2Min,
+                        fraction = (bio.sessionZone2Sec / ringDenomSec).coerceIn(0f, 1f),
+                        hasAny = bio.sessionZone2Sec > 0,
+                        color = SomaColors.Emerald
+                    )
+                    WorkoutZoneRing(
+                        label = "Z3",
+                        minutes = z3Min,
+                        fraction = (bio.sessionZone3Sec / ringDenomSec).coerceIn(0f, 1f),
+                        hasAny = bio.sessionZone3Sec > 0,
+                        color = SomaColors.Amber
+                    )
+                    WorkoutZoneRing(
+                        label = "Z4+",
+                        minutes = vigMin,
+                        fraction = (bio.sessionVigorousSec / ringDenomSec).coerceIn(0f, 1f),
+                        hasAny = bio.sessionVigorousSec > 0,
+                        color = SomaColors.Coral
+                    )
+                }
 
-                // Live HR Sparkline Graph with shaded Zone 2 band
-                HeartRateSparkline(
-                    samples = bio.hrHistory,
-                    maxHr = bio.weekly.maxHr,
-                    lineColor = activeZoneColor,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(24.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(SomaColors.Surface)
-                        .padding(horizontal = 6.dp, vertical = 3.dp)
-                )
-
-                Spacer(modifier = Modifier.height(3.dp))
-
-                Text(
-                    text = "Z2-3 ${formatCompactMinSec(bio.sessionAerobicSec)} • Z4-5 ${formatCompactMinSec(bio.sessionVigorousSec)}",
-                    color = SomaColors.TextPrimary,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    style = TextStyle(fontFeatureSettings = "tnum")
-                )
+                // Single clean, readable status line: Recovery Kinetics when active, else Session + 7d Load
                 if (bio.latestBout != null && bio.sessionRecoveryBouts.isNotEmpty()) {
                     val b = bio.latestBout
                     Text(
-                        text = "Load +${bio.sessionCardioLoadMin} • τ=${b.tauSec}s (-${b.projectedHrr60})",
+                        text = "τ ${b.tauSec}s • eHRR -${b.projectedHrr60}",
                         color = SomaColors.Emerald,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Medium,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         style = TextStyle(fontFeatureSettings = "tnum")
                     )
                 } else {
                     Text(
-                        text = "Load +${bio.sessionCardioLoadMin} eq • Peak ${bio.peakHr}",
+                        text = "+${bio.sessionCardioLoadMin} load • 7d ${bio.weekly.cardioLoadMinutes}",
                         color = SomaColors.Cyan,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Medium,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         style = TextStyle(fontFeatureSettings = "tnum")
@@ -1526,52 +1531,100 @@ private fun ActiveWorkoutScreen(
                 }
             }
 
-            // Bottom: HRR Cooldown + Stop Controls
+            // Bottom: Compact HRR Cooldown + Stop Controls
             Row(
-                horizontalArrangement = Arrangement.spacedBy(16.dp),
+                horizontalArrangement = Arrangement.spacedBy(20.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Button(
-                        onClick = onStartHrr,
-                        modifier = Modifier.size(38.dp),
-                        colors = ButtonDefaults.buttonColors(backgroundColor = SomaColors.EmeraldContainer)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.SelfImprovement,
-                            contentDescription = "HRR Cooldown",
-                            tint = SomaColors.Emerald,
-                            modifier = Modifier.size(19.dp)
-                        )
-                    }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(SomaColors.EmeraldContainer)
+                        .clickable { onStartHrr() }
+                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.SelfImprovement,
+                        contentDescription = "HRR Cooldown",
+                        tint = SomaColors.Emerald,
+                        modifier = Modifier.size(16.dp)
+                    )
                     Text(
                         text = "HRR",
                         color = SomaColors.Emerald,
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Bold
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium
                     )
                 }
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Button(
-                        onClick = onStopNow,
-                        modifier = Modifier.size(38.dp),
-                        colors = ButtonDefaults.buttonColors(backgroundColor = Color(0xFF3A121D))
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Stop,
-                            contentDescription = "Stop",
-                            tint = SomaColors.Coral,
-                            modifier = Modifier.size(19.dp)
-                        )
-                    }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(Color(0xFF3A121D))
+                        .clickable { onStopNow() }
+                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Stop,
+                        contentDescription = "Stop",
+                        tint = SomaColors.Coral,
+                        modifier = Modifier.size(16.dp)
+                    )
                     Text(
                         text = "End",
                         color = SomaColors.Coral,
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Bold
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium
                     )
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun WorkoutZoneRing(
+    label: String,
+    minutes: Int,
+    fraction: Float,
+    hasAny: Boolean,
+    color: Color
+) {
+    val animatedProgress by animateFloatAsState(
+        targetValue = if (hasAny) fraction.coerceAtLeast(0.08f) else 0f,
+        animationSpec = tween(350, easing = FastOutSlowInEasing),
+        label = "workoutZoneRing_$label"
+    )
+    Box(
+        modifier = Modifier.size(54.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        CircularProgressIndicator(
+            progress = animatedProgress,
+            modifier = Modifier.fillMaxSize(),
+            startAngle = 270f,
+            endAngle = 270f,
+            indicatorColor = color,
+            trackColor = Color(0xFF1F2937),
+            strokeWidth = 4.5.dp
+        )
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(
+                text = "$minutes",
+                color = SomaColors.TextPrimary,
+                fontSize = 20.sp,
+                fontWeight = FontWeight.Medium,
+                style = TextStyle(fontFeatureSettings = "tnum")
+            )
+            Text(
+                text = label,
+                color = color,
+                fontSize = 10.sp,
+                fontWeight = FontWeight.Medium
+            )
         }
     }
 }
@@ -1657,33 +1710,34 @@ private fun HrrRecoveryScreen(
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(5.dp),
-            modifier = Modifier.padding(horizontal = 18.dp)
+            modifier = Modifier.padding(horizontal = 16.dp)
         ) {
             Text(
                 text = clockText,
                 color = SomaColors.TextSecondary,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.Bold,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Normal,
                 style = TextStyle(fontFeatureSettings = "tnum")
             )
             Text(
                 text = "COOLDOWN • HRR",
                 color = SomaColors.Emerald,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.ExtraBold,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Medium,
                 letterSpacing = 0.8.sp
             )
             Text(
                 text = "-$liveDrop BPM",
                 color = SomaColors.TextPrimary,
-                fontSize = 30.sp,
-                fontWeight = FontWeight.Black,
+                fontSize = 36.sp,
+                fontWeight = FontWeight.Medium,
                 style = TextStyle(fontFeatureSettings = "tnum")
             )
             Text(
-                text = "${bio.recoveryStartHr} → ${bio.currentHr} BPM • ${formatDuration(bio.recoveryElapsedSec)}",
+                text = "${bio.recoveryStartHr} → ${bio.currentHr} • ${formatDuration(bio.recoveryElapsedSec)}",
                 color = SomaColors.TextSecondary,
-                fontSize = 12.sp,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Normal,
                 textAlign = TextAlign.Center,
                 style = TextStyle(fontFeatureSettings = "tnum")
             )
@@ -1691,8 +1745,8 @@ private fun HrrRecoveryScreen(
                 Text(
                     text = "HRR-1: -$d1 BPM ✓",
                     color = SomaColors.Cyan,
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Bold
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Medium
                 )
             }
             Spacer(modifier = Modifier.height(2.dp))

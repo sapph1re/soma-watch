@@ -35,7 +35,49 @@ class WorkoutForegroundService : Service() {
         } else {
             startForeground(NOTIF_ID, notification)
         }
+        if (autoStarted) {
+            bringWorkoutUiToFront()
+        }
         return START_STICKY
+    }
+
+    private fun bringWorkoutUiToFront() {
+        val launchIntent = Intent(this, WearMainActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        }
+        runCatching { startActivity(launchIntent) }
+
+        // High-priority Full-Screen Intent alert ensures Android 16 / Wear OS 6 pops up Exercise screen from watch face
+        runCatching {
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            val alertChannel = NotificationChannel(
+                AUTO_ALERT_CHANNEL_ID,
+                "Soma Auto-Cardio Alerts",
+                NotificationManager.IMPORTANCE_HIGH
+            ).apply {
+                description = "Wakes the workout display when Auto-Cardio detects Zone 2+ activity"
+            }
+            nm.createNotificationChannel(alertChannel)
+
+            val fullScreenPi = PendingIntent.getActivity(
+                this,
+                2005,
+                launchIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            val alertNotif = NotificationCompat.Builder(this, AUTO_ALERT_CHANNEL_ID)
+                .setSmallIcon(android.R.drawable.sym_def_app_icon)
+                .setContentTitle("Auto-Cardio Active")
+                .setContentText("Zone 2+ detected • Previous effort credited")
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setCategory(NotificationCompat.CATEGORY_WORKOUT)
+                .setAutoCancel(true)
+                .setTimeoutAfter(8_000L)
+                .setContentIntent(fullScreenPi)
+                .setFullScreenIntent(fullScreenPi, true)
+                .build()
+            nm.notify(AUTO_ALERT_NOTIF_ID, alertNotif)
+        }
     }
 
     override fun onDestroy() {
@@ -119,7 +161,9 @@ class WorkoutForegroundService : Service() {
 
     companion object {
         private const val CHANNEL_ID = "soma_workout_channel"
+        private const val AUTO_ALERT_CHANNEL_ID = "soma_auto_cardio_alert"
         private const val NOTIF_ID = 7007
+        private const val AUTO_ALERT_NOTIF_ID = 7009
         private const val EXTRA_AUTO_STARTED = "auto_started"
 
         fun start(context: Context, autoStarted: Boolean = false) {

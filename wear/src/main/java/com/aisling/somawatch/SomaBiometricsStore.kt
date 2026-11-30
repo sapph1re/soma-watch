@@ -1,14 +1,16 @@
 package com.aisling.somawatch
 
 import android.content.Context
+import java.text.SimpleDateFormat
 import java.util.Calendar
+import java.util.Locale
 import kotlin.math.roundToInt
 
 data class WeeklyCardioStats(
-    val weekKey: String,
-    val zone2Seconds: Long,
+    val weekKey: String,        // "7d-rolling" window label
+    val zone2Seconds: Long,     // Rolling last 7 days (today + previous 6 days)
     val zone3Seconds: Long,
-    val vigorousSeconds: Long, // Zone 4 + Zone 5
+    val vigorousSeconds: Long,  // Zone 4 + Zone 5
     val zone2GoalMin: Int,
     val vigorousGoalMin: Int,
     val maxHr: Int,
@@ -25,7 +27,8 @@ data class WeeklyCardioStats(
     val aerobicMinutes: Int get() = (aerobicSeconds / 60.0).roundToInt()
 
     /**
-     * Bryan Johnson Blueprint / WHO MVPA weighted Cardio Load (equivalent moderate minutes):
+     * Bryan Johnson Blueprint / WHO MVPA weighted Cardio Load (equivalent moderate minutes)
+     * over a rolling 7-day window:
      * Z2 (60-70%) = 1.0x, Z3 Tempo (70-80%) = 1.5x, Z4-5 Vigorous (80-100%) = 2.0x.
      */
     val cardioLoadMinutes: Int
@@ -37,32 +40,67 @@ data class WeeklyCardioStats(
 
 object SomaBiometricsStore {
     private const val PREFS = "soma_biometrics_v1"
+    private const val ROLLING_DAYS = 7
+    private const val RETENTION_DAYS = 14
 
     fun computeCardioLoadMinutes(zone2Sec: Long, zone3Sec: Long, vigorousSec: Long): Int {
         val weightedSec = zone2Sec * 1.0 + zone3Sec * 1.5 + vigorousSec * 2.0
         return (weightedSec / 60.0).roundToInt()
     }
 
-    private fun currentWeekKey(): String {
+    private fun dateKeyDaysAgo(daysAgo: Int): String {
+        val cal = Calendar.getInstance()
+        cal.add(Calendar.DAY_OF_YEAR, -daysAgo)
+        return SimpleDateFormat("yyyy-MM-dd", Locale.US).format(cal.time)
+    }
+
+    private fun legacyCurrentWeekKey(): String {
         val cal = Calendar.getInstance()
         cal.firstDayOfWeek = Calendar.MONDAY
-        val year = cal.get(Calendar.YEAR)
-        val week = cal.get(Calendar.WEEK_OF_YEAR)
-        return "$year-W$week"
+        return "${cal.get(Calendar.YEAR)}-W${cal.get(Calendar.WEEK_OF_YEAR)}"
+    }
+
+    private fun ensureRollingMigration(prefs: android.content.SharedPreferences) {
+        if (prefs.getBoolean("rolling7d_migrated", false)) return
+        val editor = prefs.edit()
+        val savedWeek = prefs.getString("week_key", "") ?: ""
+        val legacyZ2 = prefs.getLong("z2_sec", 0L)
+        val legacyZ3 = prefs.getLong("z3_sec", 0L)
+        val legacyVig = prefs.getLong("vig_sec", 0L)
+        // Preserve any accumulated minutes from the current calendar week so user loses nothing on upgrade
+        if (savedWeek == legacyCurrentWeekKey() && (legacyZ2 > 0L || legacyZ3 > 0L || legacyVig > 0L)) {
+            val today = dateKeyDaysAgo(0)
+            editor.putLong("day_${today}_z2", prefs.getLong("day_${today}_z2", 0L) + legacyZ2)
+            editor.putLong("day_${today}_z3", prefs.getLong("day_${today}_z3", 0L) + legacyZ3)
+            editor.putLong("day_${today}_vig", prefs.getLong("day_${today}_vig", 0L) + legacyVig)
+        }
+        editor.putBoolean("rolling7d_migrated", true).apply()
+    }
+
+    private fun pruneOldDayBuckets(prefs: android.content.SharedPreferences) {
+        val keepKeys = (0 until RETENTION_DAYS).map { dateKeyDaysAgo(it) }.toSet()
+        val toRemove = prefs.all.keys.filter { key ->
+            key.startsWith("day_") && keepKeys.none { d -> key.startsWith("day_${d}_") }
+        }
+        if (toRemove.isNotEmpty()) {
+            val editor = prefs.edit()
+            toRemove.forEach { editor.remove(it) }
+            editor.apply()
+        }
     }
 
     fun load(context: Context): WeeklyCardioStats {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        val nowWeek = currentWeekKey()
-        val savedWeek = prefs.getString("week_key", nowWeek) ?: nowWeek
+        ensureRollingMigration(prefs)
 
-        if (savedWeek != nowWeek) {
-            prefs.edit()
-                .putString("week_key", nowWeek)
-                .putLong("z2_sec", 0L)
-                .putLong("z3_sec", 0L)
-                .putLong("vig_sec", 0L)
-                .apply()
+        var z2Sum = 0L
+        var z3Sum = 0L
+        var vigSum = 0L
+        for (d in 0 until ROLLING_DAYS) {
+            val dk = dateKeyDaysAgo(d)
+            z2Sum += prefs.getLong("day_${dk}_z2", 0L)
+            z3Sum += prefs.getLong("day_${dk}_z3", 0L)
+            vigSum += prefs.getLong("day_${dk}_vig", 0L)
         }
 
         val hrr1 = prefs.getInt("last_hrr1", -1).takeIf { it >= 0 }
@@ -72,10 +110,10 @@ object SomaBiometricsStore {
         val hrv = prefs.getInt("last_hrv", -1).takeIf { it > 0 }
 
         return WeeklyCardioStats(
-            weekKey = nowWeek,
-            zone2Seconds = prefs.getLong("z2_sec", 0L),
-            zone3Seconds = prefs.getLong("z3_sec", 0L),
-            vigorousSeconds = prefs.getLong("vig_sec", 0L),
+            weekKey = "7D Rolling",
+            zone2Seconds = z2Sum,
+            zone3Seconds = z3Sum,
+            vigorousSeconds = vigSum,
             zone2GoalMin = prefs.getInt("z2_goal_min", 150),
             vigorousGoalMin = prefs.getInt("vig_goal_min", 75),
             maxHr = prefs.getInt("max_hr", 185),
@@ -90,24 +128,22 @@ object SomaBiometricsStore {
     fun addZoneSeconds(context: Context, zone: Int, seconds: Long) {
         if (seconds <= 0L) return
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        val nowWeek = currentWeekKey()
-        val sameWeek = prefs.getString("week_key", "") == nowWeek
-        val editor = prefs.edit()
-        if (!sameWeek) {
-            editor.putString("week_key", nowWeek)
-                .putLong("z2_sec", 0L)
-                .putLong("z3_sec", 0L)
-                .putLong("vig_sec", 0L)
+        ensureRollingMigration(prefs)
+        val today = dateKeyDaysAgo(0)
+        val key = when (zone) {
+            2 -> "day_${today}_z2"
+            3 -> "day_${today}_z3"
+            4, 5 -> "day_${today}_vig"
+            else -> return
         }
-        val baseZ2 = if (sameWeek) prefs.getLong("z2_sec", 0L) else 0L
-        val baseZ3 = if (sameWeek) prefs.getLong("z3_sec", 0L) else 0L
-        val baseVig = if (sameWeek) prefs.getLong("vig_sec", 0L) else 0L
-        when (zone) {
-            2 -> editor.putLong("z2_sec", baseZ2 + seconds)
-            3 -> editor.putLong("z3_sec", baseZ3 + seconds)
-            4, 5 -> editor.putLong("vig_sec", baseVig + seconds)
+        val current = prefs.getLong(key, 0L)
+        prefs.edit().putLong(key, current + seconds).apply()
+
+        val lastPruneDay = prefs.getString("last_prune_day", "")
+        if (lastPruneDay != today) {
+            pruneOldDayBuckets(prefs)
+            prefs.edit().putString("last_prune_day", today).apply()
         }
-        editor.apply()
     }
 
     fun saveLastHrr(context: Context, hrr1: Int?, hrr2: Int?) {
