@@ -8,6 +8,9 @@ import android.os.Vibrator
 import android.os.VibratorManager
 import android.util.Log
 import com.google.android.gms.wearable.ChannelClient
+import com.google.android.gms.wearable.DataEvent
+import com.google.android.gms.wearable.DataEventBuffer
+import com.google.android.gms.wearable.DataMapItem
 import com.google.android.gms.wearable.MessageEvent
 import com.google.android.gms.wearable.Wearable
 import com.google.android.gms.wearable.WearableListenerService
@@ -108,6 +111,35 @@ class WearDataLayerService : WearableListenerService() {
                     SomaWearState.markVoiceSucceeded(this)
                     SomaWearState.updateStatus("Gemini transcribed")
                     SomaWearState.setPendingVoicePrompt(payload)
+                }
+            }
+        }
+    }
+
+    override fun onDataChanged(dataEvents: DataEventBuffer) {
+        super.onDataChanged(dataEvents)
+        for (event in dataEvents) {
+            if (event.type != DataEvent.TYPE_CHANGED) continue
+            val path = event.dataItem.uri.path ?: continue
+            if (path == "/soma/offline_map_pack") {
+                val dataMap = DataMapItem.fromDataItem(event.dataItem).dataMap
+                val asset = dataMap.getAsset("map_zip") ?: continue
+                Log.i(TAG, "Receiving offline map pack asset from phone...")
+                scope.launch {
+                    runCatching {
+                        val fdResult = Wearable.getDataClient(this@WearDataLayerService)
+                            .getFdForAsset(asset)
+                            .await()
+                        fdResult.inputStream.use { input ->
+                            val meta = OfflineMapStore.installFromZipStream(this@WearDataLayerService, input)
+                            if (meta != null) {
+                                vibrate(80)
+                                SomaWearState.updateStatus("Offline map ready (${meta.tileCount} tiles)")
+                            }
+                        }
+                    }.onFailure { err ->
+                        Log.e(TAG, "Failed receiving offline map pack", err)
+                    }
                 }
             }
         }

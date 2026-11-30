@@ -1,8 +1,10 @@
 package com.aisling.somawatch
 
+import android.Manifest
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.os.Bundle
 import android.speech.RecognizerIntent
 import androidx.activity.ComponentActivity
@@ -41,6 +43,7 @@ import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.Hub
 import androidx.compose.material.icons.rounded.Key
+import androidx.compose.material.icons.rounded.Map
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Share
@@ -58,6 +61,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
+import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.health.connect.client.PermissionController
 import androidx.compose.runtime.Composable
@@ -162,6 +166,47 @@ fun SomaCompanionScreen() {
     var geminiKeyInput by remember { mutableStateOf(GeminiVoiceClient.getSavedApiKey(context)) }
     var geminiSavedNotice by remember { mutableStateOf(geminiKeyInput.isNotEmpty()) }
     var showKeysSection by remember { mutableStateOf(!(tokenSavedNotice && geminiSavedNotice)) }
+
+    var mapPackInfo by remember { mutableStateOf(OfflineMapPackManager.loadSavedInfo(context)) }
+    var mapStyle by remember { mutableStateOf(mapPackInfo?.style ?: "voyager") }
+    var mapSyncStatus by remember { mutableStateOf("") }
+    var isSyncingMap by remember { mutableStateOf(false) }
+
+    fun launchOfflineMapSync() {
+        if (isSyncingMap) return
+        isSyncingMap = true
+        mapSyncStatus = "Starting offline map sync..."
+        scope.launch {
+            val res = OfflineMapPackManager.downloadAndSyncArea(
+                context = context,
+                style = mapStyle,
+                onProgress = { msg -> mapSyncStatus = msg }
+            )
+            res.fold(
+                onSuccess = { info ->
+                    mapPackInfo = info
+                    val kb = info.sizeBytes / 1024
+                    mapSyncStatus = "Synced ${info.tileCount} tiles (${kb} KB) to Galaxy Watch 8 ✓"
+                },
+                onFailure = { err ->
+                    mapSyncStatus = "Map sync error: ${err.localizedMessage}"
+                }
+            )
+            isSyncingMap = false
+        }
+    }
+
+    val mapLocPermLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) { grants ->
+        val ok = grants[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
+            grants[Manifest.permission.ACCESS_COARSE_LOCATION] == true
+        if (ok) {
+            launchOfflineMapSync()
+        } else {
+            mapSyncStatus = "Location permission needed to cache your local running area"
+        }
+    }
 
     val speechLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()
@@ -484,6 +529,111 @@ fun SomaCompanionScreen() {
                     )
                 ) {
                     Text("Sync Goals & Threshold to Watch")
+                }
+            }
+        }
+
+        // 1a. Offline Watch Map (Phone-Free GPS Running Map)
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(20.dp),
+            border = BorderStroke(1.dp, CompanionColors.CardBorder),
+            colors = CardDefaults.cardColors(containerColor = CompanionColors.CardBg)
+        ) {
+            Column(
+                modifier = Modifier.padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        imageVector = Icons.Rounded.Map,
+                        contentDescription = null,
+                        tint = CompanionColors.Cyan,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "Offline Watch Map (Phone-Free GPS)",
+                        color = CompanionColors.TextPrimary,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+
+                Text(
+                    text = mapPackInfo?.let { info ->
+                        val styleLabel = if (info.style == "dark") "Dark OLED" else "Daylight"
+                        val kb = info.sizeBytes / 1024
+                        "Cached: ${info.tileCount} tiles (${kb} KB) • $styleLabel • ${String.format("%.4f, %.4f", info.centerLat, info.centerLon)}"
+                    } ?: "Caches a ~12 km area (z13–z16) around your location onto Galaxy Watch 8 so you can view a live GPS map while running without your phone.",
+                    color = CompanionColors.TextSecondary,
+                    fontSize = 12.sp
+                )
+
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf("voyager" to "Daylight (Sun)", "dark" to "Dark OLED").forEach { (key, label) ->
+                        val selected = mapStyle == key
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = if (selected) CompanionColors.Cyan.copy(alpha = 0.18f) else CompanionColors.SlateButton,
+                            border = BorderStroke(
+                                1.dp,
+                                if (selected) CompanionColors.Cyan else CompanionColors.CardBorder
+                            ),
+                            modifier = Modifier.clickable(enabled = !isSyncingMap) { mapStyle = key }
+                        ) {
+                            Text(
+                                text = label,
+                                color = if (selected) CompanionColors.Cyan else CompanionColors.TextSecondary,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                            )
+                        }
+                    }
+                }
+
+                if (mapSyncStatus.isNotBlank()) {
+                    Text(
+                        text = mapSyncStatus,
+                        color = if (mapSyncStatus.contains("error", ignoreCase = true)) Color(0xFFF43F5E) else CompanionColors.Emerald,
+                        fontSize = 12.sp
+                    )
+                }
+
+                Button(
+                    onClick = {
+                        val fineOk = ContextCompat.checkSelfPermission(
+                            context,
+                            Manifest.permission.ACCESS_FINE_LOCATION
+                        ) == PackageManager.PERMISSION_GRANTED
+                        val coarseOk = ContextCompat.checkSelfPermission(
+                            context,
+                            Manifest.permission.ACCESS_COARSE_LOCATION
+                        ) == PackageManager.PERMISSION_GRANTED
+                        if (fineOk || coarseOk) {
+                            launchOfflineMapSync()
+                        } else {
+                            mapLocPermLauncher.launch(
+                                arrayOf(
+                                    Manifest.permission.ACCESS_FINE_LOCATION,
+                                    Manifest.permission.ACCESS_COARSE_LOCATION
+                                )
+                            )
+                        }
+                    },
+                    enabled = !isSyncingMap,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = CompanionColors.Cyan,
+                        contentColor = Color(0xFF04131E)
+                    )
+                ) {
+                    Text(
+                        text = if (isSyncingMap) "Syncing Offline Map..." else "Download & Sync My Area to Watch",
+                        fontWeight = FontWeight.Bold
+                    )
                 }
             }
         }

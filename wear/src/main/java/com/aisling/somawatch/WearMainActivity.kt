@@ -50,6 +50,7 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.Map
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.SelfImprovement
@@ -257,6 +258,28 @@ fun SomaRootScreen() {
     var isRecording by remember { mutableStateOf(false) }
     var recordSeconds by remember { mutableIntStateOf(0) }
     var pendingWorkoutStart by remember { mutableStateOf(false) }
+    var showOfflineMap by remember { mutableStateOf(false) }
+
+    val locPermLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) { _ ->
+        // Open map regardless (shows cached area even if GPS permission denied; tracks GPS if granted)
+        showOfflineMap = true
+    }
+
+    fun openOfflineMap() {
+        triggerVibration(context, 45)
+        if (WearGpsTracker.hasLocationPermission(context)) {
+            showOfflineMap = true
+        } else {
+            locPermLauncher.launch(
+                arrayOf(
+                    Manifest.permission.ACCESS_FINE_LOCATION,
+                    Manifest.permission.ACCESS_COARSE_LOCATION
+                )
+            )
+        }
+    }
 
     // Keep screen ON and non-minimizing during active Workout or HRR Recovery!
     val keepAwake = bio.phase == WorkoutPhase.ACTIVE || bio.phase == WorkoutPhase.HRR_RECOVERY
@@ -403,9 +426,17 @@ fun SomaRootScreen() {
                 )
             }
 
+            showOfflineMap -> {
+                OfflineMapScreen(
+                    bio = bio,
+                    onBack = { showOfflineMap = false }
+                )
+            }
+
             bio.phase == WorkoutPhase.ACTIVE -> {
                 ActiveWorkoutScreen(
                     bio = bio,
+                    onOpenMap = { openOfflineMap() },
                     onStartHrr = { SomaBiometricsEngine.beginHrrRecovery(context) },
                     onStopNow = {
                         triggerVibration(context, 110)
@@ -520,6 +551,7 @@ fun SomaRootScreen() {
                             micPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
                         }
                     },
+                    onOpenMap = { openOfflineMap() },
                     onInstallOta = {
                         triggerVibration(context, 70)
                         scope.launch { requestOtaDownloadFromPhone(context) }
@@ -555,6 +587,7 @@ private fun MainDashboardView(
     onToggleNoiseMonitor: () -> Unit,
     onMeasureNoiseOnce: () -> Unit,
     onStartVoice: () -> Unit,
+    onOpenMap: () -> Unit,
     onInstallOta: () -> Unit,
     onCheckOtaManual: () -> Unit,
     onDismissBanner: () -> Unit
@@ -1266,6 +1299,45 @@ private fun MainDashboardView(
                 )
             }
 
+            // 6b. Standalone Phone-Free Offline GPS Map
+            item {
+                val ctx = LocalContext.current
+                val mapMeta = remember { OfflineMapStore.loadMeta(ctx) }
+                Chip(
+                    onClick = onOpenMap,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(50.dp),
+                    colors = ChipDefaults.gradientBackgroundChipColors(
+                        startBackgroundColor = Color(0xFF0E3A54),
+                        endBackgroundColor = Color(0xFF0B2538)
+                    ),
+                    icon = {
+                        Icon(
+                            imageVector = Icons.Rounded.Map,
+                            contentDescription = "Offline Map",
+                            tint = SomaColors.Cyan,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    },
+                    label = {
+                        Text(
+                            text = "Offline GPS Map",
+                            color = SomaColors.TextPrimary,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                    },
+                    secondaryLabel = {
+                        Text(
+                            text = if (mapMeta != null) "${mapMeta.tileCount} tiles • Phone-free" else "GPS • Sync tiles on phone",
+                            color = SomaColors.Cyan.copy(alpha = 0.85f),
+                            fontSize = 11.sp
+                        )
+                    }
+                )
+            }
+
             // 7. Compact Status Footer (Ping Phone button removed per user request)
             item {
                 Column(
@@ -1377,6 +1449,7 @@ private fun rememberCurrentClockText(tickKey: Any?): String {
 @Composable
 private fun ActiveWorkoutScreen(
     bio: BiometricsUiState,
+    onOpenMap: () -> Unit,
     onStartHrr: () -> Unit,
     onStopNow: () -> Unit
 ) {
@@ -1531,52 +1604,67 @@ private fun ActiveWorkoutScreen(
                 }
             }
 
-            // Bottom: Compact HRR Cooldown + Stop Controls
+            // Bottom: Compact HRR Cooldown + Offline Map + Stop Controls
             Row(
-                horizontalArrangement = Arrangement.spacedBy(20.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                     modifier = Modifier
                         .clip(RoundedCornerShape(50))
                         .background(SomaColors.EmeraldContainer)
                         .clickable { onStartHrr() }
-                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                        .padding(horizontal = 10.dp, vertical = 6.dp)
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.SelfImprovement,
                         contentDescription = "HRR Cooldown",
                         tint = SomaColors.Emerald,
-                        modifier = Modifier.size(16.dp)
+                        modifier = Modifier.size(15.dp)
                     )
                     Text(
                         text = "HRR",
                         color = SomaColors.Emerald,
-                        fontSize = 13.sp,
+                        fontSize = 12.sp,
                         fontWeight = FontWeight.Medium
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .size(32.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xFF0E3A54))
+                        .clickable { onOpenMap() },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Map,
+                        contentDescription = "Offline Map",
+                        tint = SomaColors.Cyan,
+                        modifier = Modifier.size(16.dp)
                     )
                 }
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                     modifier = Modifier
                         .clip(RoundedCornerShape(50))
                         .background(Color(0xFF3A121D))
                         .clickable { onStopNow() }
-                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                        .padding(horizontal = 10.dp, vertical = 6.dp)
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Stop,
                         contentDescription = "Stop",
                         tint = SomaColors.Coral,
-                        modifier = Modifier.size(16.dp)
+                        modifier = Modifier.size(15.dp)
                     )
                     Text(
                         text = "End",
                         color = SomaColors.Coral,
-                        fontSize = 13.sp,
+                        fontSize = 12.sp,
                         fontWeight = FontWeight.Medium
                     )
                 }
