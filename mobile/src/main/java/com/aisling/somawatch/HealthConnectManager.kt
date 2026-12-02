@@ -112,32 +112,62 @@ object HealthConnectManager {
                     }
                 }
 
-                // Query Heart Rate samples inside this sleep window
-                val hrSamples = runCatching {
+                // Query timestamped Heart Rate samples inside this sleep window & bucket into 5-min curve
+                val rawHrSamples = runCatching {
                     client.readRecords(
                         ReadRecordsRequest(
                             recordType = HeartRateRecord::class,
                             timeRangeFilter = TimeRangeFilter.between(session.startTime, session.endTime)
                         )
-                    ).records.flatMap { it.samples }.map { it.beatsPerMinute.toInt() }.filter { it in 30..200 }
+                    ).records.flatMap { it.samples }
+                        .filter { it.beatsPerMinute in 30L..200L }
+                        .sortedBy { it.time }
                 }.getOrDefault(emptyList())
 
-                val sleepHrvSamples = hrvRecords
+                val hrBuckets = rawHrSamples.groupBy { s ->
+                    val offsetMin = ((s.time.toEpochMilli() - startMs) / 60_000L).toInt().coerceAtLeast(0)
+                    (offsetMin / 5) * 5
+                }
+                val hrSeries = hrBuckets.entries.sortedBy { it.key }.map { (binMin, samples) ->
+                    val bpms = samples.map { it.beatsPerMinute.toInt() }
+                    SleepHrPoint(
+                        offsetMin = binMin,
+                        hr = bpms.average().roundToInt(),
+                        minHr = bpms.min(),
+                        maxHr = bpms.max()
+                    )
+                }
+
+                val hrvSeries = hrvRecords
                     .filter { !it.time.isBefore(session.startTime) && !it.time.isAfter(session.endTime) }
-                    .map { it.heartRateVariabilityMillis.roundToInt() }
-                    .filter { it > 0 }
+                    .sortedBy { it.time }
+                    .mapNotNull { rec ->
+                        val ms = rec.heartRateVariabilityMillis.roundToInt()
+                        if (ms > 0) {
+                            val offsetMin = ((rec.time.toEpochMilli() - startMs) / 60_000L).toInt().coerceAtLeast(0)
+                            SleepHrvPoint(offsetMin = offsetMin, hrvMs = ms)
+                        } else null
+                    }
+
+                val analysis = SleepDynamicsAnalyzer.analyze(durationMin, hrSeries, hrvSeries)
+                val hrValues = rawHrSamples.map { it.beatsPerMinute.toInt() }
+                val cleanHrvAvg = analysis.hrvCleanAvgMs
+                    ?: hrvSeries.map { it.hrvMs }.takeIf { it.isNotEmpty() }?.average()?.roundToInt()
 
                 db.upsertSleepSession(
                     startMs = startMs,
                     endMs = endMs,
                     durationMin = durationMin,
-                    avgHr = if (hrSamples.isNotEmpty()) hrSamples.average().roundToInt() else null,
-                    minHr = hrSamples.minOrNull(),
-                    avgHrvMs = if (sleepHrvSamples.isNotEmpty()) sleepHrvSamples.average().roundToInt() else null,
+                    avgHr = if (hrValues.isNotEmpty()) hrValues.average().roundToInt() else null,
+                    minHr = hrValues.minOrNull(),
+                    avgHrvMs = cleanHrvAvg,
                     deepMin = deepMin,
                     remMin = remMin,
                     lightMin = lightMin,
-                    awakeMin = awakeMin
+                    awakeMin = awakeMin,
+                    hrSeriesJson = SleepDynamicsAnalyzer.hrSeriesToJson(hrSeries),
+                    hrvSeriesJson = SleepDynamicsAnalyzer.hrvSeriesToJson(hrvSeries),
+                    analysisJson = SleepDynamicsAnalyzer.analysisToJson(analysis)
                 )
             }
 

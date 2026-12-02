@@ -40,6 +40,12 @@ object SomaMobileState {
     private val _healthDbStats = MutableStateFlow(HealthDbStats())
     val healthDbStats: StateFlow<HealthDbStats> = _healthDbStats
 
+    private val _sleepNights = MutableStateFlow<List<SleepNightDetail>>(emptyList())
+    val sleepNights: StateFlow<List<SleepNightDetail>> = _sleepNights
+
+    private val _recoveryAggregate = MutableStateFlow(RecoveryAggregate())
+    val recoveryAggregate: StateFlow<RecoveryAggregate> = _recoveryAggregate
+
     private val _healthConnectStatus = MutableStateFlow("Health Connect ready (Sleep + HRV from Samsung Health)")
     val healthConnectStatus: StateFlow<String> = _healthConnectStatus
 
@@ -52,6 +58,14 @@ object SomaMobileState {
 
     fun setHealthDbStats(stats: HealthDbStats) {
         _healthDbStats.value = stats
+    }
+
+    fun setSleepNights(nights: List<SleepNightDetail>) {
+        _sleepNights.value = nights
+    }
+
+    fun setRecoveryAggregate(agg: RecoveryAggregate) {
+        _recoveryAggregate.value = agg
     }
 
     fun setHealthConnectStatus(status: String) {

@@ -1,13 +1,15 @@
 package com.aisling.somawatch
 
 import android.content.Context
+import org.json.JSONArray
+import org.json.JSONObject
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Locale
 import kotlin.math.roundToInt
 
 data class WeeklyCardioStats(
-    val weekKey: String,        // "7d-rolling" window label
+    val weekKey: String,        // "7D Rolling" window label
     val zone2Seconds: Long,     // Rolling last 7 days (today + previous 6 days)
     val zone3Seconds: Long,
     val vigorousSeconds: Long,  // Zone 4 + Zone 5
@@ -18,7 +20,11 @@ data class WeeklyCardioStats(
     val lastHrr2: Int?,
     val lastTauSec: Int?,
     val lastProjectedHrr60: Int?,
-    val lastHrvMs: Int?
+    val lastHrvMs: Int?,
+    val avgTau7d: Int? = null,
+    val avgEhrr7d: Int? = null,
+    val boutsCount7d: Int = 0,
+    val recentBouts: List<RecoveryBout> = emptyList()
 ) {
     val zone2Minutes: Int get() = (zone2Seconds / 60.0).roundToInt()
     val zone3Minutes: Int get() = (zone3Seconds / 60.0).roundToInt()
@@ -42,6 +48,7 @@ object SomaBiometricsStore {
     private const val PREFS = "soma_biometrics_v1"
     private const val ROLLING_DAYS = 7
     private const val RETENTION_DAYS = 14
+    private const val MAX_BOUT_HISTORY = 30
 
     fun computeCardioLoadMinutes(zone2Sec: Long, zone3Sec: Long, vigorousSec: Long): Int {
         val weightedSec = zone2Sec * 1.0 + zone3Sec * 1.5 + vigorousSec * 2.0
@@ -67,7 +74,6 @@ object SomaBiometricsStore {
         val legacyZ2 = prefs.getLong("z2_sec", 0L)
         val legacyZ3 = prefs.getLong("z3_sec", 0L)
         val legacyVig = prefs.getLong("vig_sec", 0L)
-        // Preserve any accumulated minutes from the current calendar week so user loses nothing on upgrade
         if (savedWeek == legacyCurrentWeekKey() && (legacyZ2 > 0L || legacyZ3 > 0L || legacyVig > 0L)) {
             val today = dateKeyDaysAgo(0)
             editor.putLong("day_${today}_z2", prefs.getLong("day_${today}_z2", 0L) + legacyZ2)
@@ -87,6 +93,55 @@ object SomaBiometricsStore {
             toRemove.forEach { editor.remove(it) }
             editor.apply()
         }
+    }
+
+    private fun parseBoutHistory(raw: String?): List<RecoveryBout> {
+        if (raw.isNullOrBlank()) return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    add(
+                        RecoveryBout(
+                            timestampMs = o.optLong("ts", 0L),
+                            peakHr = o.optInt("peak", 0),
+                            endHr = o.optInt("end", 0),
+                            dropBpm = o.optInt("drop", 0),
+                            observedSec = o.optInt("sec", 0),
+                            tauSec = o.optInt("tau", 0),
+                            slopeBpmPerMin = o.optInt("slope", 0),
+                            projectedHrr60 = o.optInt("ehrr", 0),
+                            confidence = o.optString("conf", "extrapolated_t30"),
+                            restType = o.optString("rest", "passive"),
+                            context = o.optString("ctx", "daily")
+                        )
+                    )
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun serializeBoutHistory(bouts: List<RecoveryBout>): String {
+        val arr = JSONArray()
+        bouts.takeLast(MAX_BOUT_HISTORY).forEach { b ->
+            arr.put(
+                JSONObject().apply {
+                    put("ts", b.timestampMs)
+                    put("peak", b.peakHr)
+                    put("end", b.endHr)
+                    put("drop", b.dropBpm)
+                    put("sec", b.observedSec)
+                    put("tau", b.tauSec)
+                    put("slope", b.slopeBpmPerMin)
+                    put("ehrr", b.projectedHrr60)
+                    put("conf", b.confidence)
+                    put("rest", b.restType)
+                    put("ctx", b.context)
+                }
+            )
+        }
+        return arr.toString()
     }
 
     fun load(context: Context): WeeklyCardioStats {
@@ -109,6 +164,20 @@ object SomaBiometricsStore {
         val projHrr = prefs.getInt("last_proj_hrr60", -1).takeIf { it > 0 }
         val hrv = prefs.getInt("last_hrv", -1).takeIf { it > 0 }
 
+        val history = parseBoutHistory(prefs.getString("recovery_bouts_json", null))
+        val cutoff7d = System.currentTimeMillis() - 7L * 24L * 60L * 60L * 1000L
+        val bouts7d = history.filter { it.timestampMs >= cutoff7d && it.tauSec > 0 }
+        val avgTau7d = if (bouts7d.isNotEmpty()) {
+            bouts7d.map { it.tauSec }.average().roundToInt()
+        } else {
+            tau
+        }
+        val avgEhrr7d = if (bouts7d.isNotEmpty()) {
+            bouts7d.map { it.projectedHrr60 }.average().roundToInt()
+        } else {
+            projHrr
+        }
+
         return WeeklyCardioStats(
             weekKey = "7D Rolling",
             zone2Seconds = z2Sum,
@@ -121,7 +190,11 @@ object SomaBiometricsStore {
             lastHrr2 = hrr2,
             lastTauSec = tau,
             lastProjectedHrr60 = projHrr,
-            lastHrvMs = hrv
+            lastHrvMs = hrv,
+            avgTau7d = avgTau7d,
+            avgEhrr7d = avgEhrr7d,
+            boutsCount7d = bouts7d.size,
+            recentBouts = history
         )
     }
 
@@ -156,9 +229,12 @@ object SomaBiometricsStore {
 
     fun saveRecoveryBout(context: Context, bout: RecoveryBout) {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val existing = parseBoutHistory(prefs.getString("recovery_bouts_json", null))
+        val updated = (existing + bout).takeLast(MAX_BOUT_HISTORY)
         val editor = prefs.edit()
             .putInt("last_tau_sec", bout.tauSec)
             .putInt("last_proj_hrr60", bout.projectedHrr60)
+            .putString("recovery_bouts_json", serializeBoutHistory(updated))
         if (bout.confidence == "measured_60s") {
             editor.putInt("last_hrr1", bout.projectedHrr60)
         }

@@ -33,6 +33,20 @@ jobs:
             keytool -list -v -keystore "$GITHUB_WORKSPACE/.soma-debug.keystore" -alias androiddebugkey -storepass android -keypass android | grep -E "SHA1|SHA256"
           fi
 
+      - name: Render & Verify Headless UI Previews (Watch Round 450x450 + Phone)
+        run: |
+          chmod +x ./gradlew
+          ./gradlew :wear:testDebugUnitTest :mobile:testDebugUnitTest
+
+      - name: Upload UI Preview Screenshots
+        uses: actions/upload-artifact@v4
+        with:
+          name: soma-ui-previews-${{ github.run_number }}
+          path: |
+            wear/build/ui_previews/*.png
+            mobile/build/ui_previews/*.png
+          if-no-files-found: ignore
+
       - name: Build Soma Watch (:wear & :mobile) Minified Release APKs
         run: |
           chmod +x ./gradlew

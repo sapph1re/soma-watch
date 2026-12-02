@@ -93,7 +93,10 @@ class SomaHealthDb(context: Context) : SQLiteOpenHelper(
                 deep_min INTEGER NOT NULL,
                 rem_min INTEGER NOT NULL,
                 light_min INTEGER NOT NULL,
-                awake_min INTEGER NOT NULL
+                awake_min INTEGER NOT NULL,
+                hr_series_json TEXT,
+                hrv_series_json TEXT,
+                analysis_json TEXT
             )
             """.trimIndent()
         )
@@ -135,6 +138,11 @@ class SomaHealthDb(context: Context) : SQLiteOpenHelper(
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         if (oldVersion < 2) {
             createRecoveryBoutsTable(db)
+        }
+        if (oldVersion < 3) {
+            runCatching { db.execSQL("ALTER TABLE sleep_sessions ADD COLUMN hr_series_json TEXT") }
+            runCatching { db.execSQL("ALTER TABLE sleep_sessions ADD COLUMN hrv_series_json TEXT") }
+            runCatching { db.execSQL("ALTER TABLE sleep_sessions ADD COLUMN analysis_json TEXT") }
         }
     }
 
@@ -232,7 +240,10 @@ class SomaHealthDb(context: Context) : SQLiteOpenHelper(
         deepMin: Int,
         remMin: Int,
         lightMin: Int,
-        awakeMin: Int
+        awakeMin: Int,
+        hrSeriesJson: String? = null,
+        hrvSeriesJson: String? = null,
+        analysisJson: String? = null
     ) {
         val cv = ContentValues().apply {
             put("start_ms", startMs)
@@ -245,8 +256,112 @@ class SomaHealthDb(context: Context) : SQLiteOpenHelper(
             put("rem_min", remMin)
             put("light_min", lightMin)
             put("awake_min", awakeMin)
+            if (hrSeriesJson != null) put("hr_series_json", hrSeriesJson)
+            if (hrvSeriesJson != null) put("hrv_series_json", hrvSeriesJson)
+            if (analysisJson != null) put("analysis_json", analysisJson)
         }
         writableDatabase.insertWithOnConflict("sleep_sessions", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+    }
+
+    fun loadRecentSleepNights(limit: Int = 14): List<SleepNightDetail> {
+        val out = mutableListOf<SleepNightDetail>()
+        readableDatabase.rawQuery(
+            """
+            SELECT start_ms, end_ms, duration_min, avg_hr, min_hr, avg_hrv_ms,
+                   deep_min, rem_min, light_min, awake_min,
+                   hr_series_json, hrv_series_json, analysis_json
+            FROM sleep_sessions
+            ORDER BY start_ms DESC
+            LIMIT ?
+            """.trimIndent(),
+            arrayOf(limit.toString())
+        ).use { c ->
+            while (c.moveToNext()) {
+                val durMin = c.getInt(2)
+                val hrSeries = SleepDynamicsAnalyzer.parseHrSeries(if (c.isNull(10)) null else c.getString(10))
+                val hrvSeries = SleepDynamicsAnalyzer.parseHrvSeries(if (c.isNull(11)) null else c.getString(11))
+                val analysis = if (!c.isNull(12)) {
+                    SleepDynamicsAnalyzer.parseAnalysis(c.getString(12))
+                } else {
+                    SleepDynamicsAnalyzer.analyze(durMin, hrSeries, hrvSeries)
+                }
+                out.add(
+                    SleepNightDetail(
+                        startMs = c.getLong(0),
+                        endMs = c.getLong(1),
+                        durationMin = durMin,
+                        avgHr = if (c.isNull(3)) null else c.getInt(3),
+                        minHr = if (c.isNull(4)) null else c.getInt(4),
+                        avgHrvMs = if (c.isNull(5)) null else c.getInt(5),
+                        deepMin = c.getInt(6),
+                        remMin = c.getInt(7),
+                        lightMin = c.getInt(8),
+                        awakeMin = c.getInt(9),
+                        hrSeries = hrSeries,
+                        hrvSeries = hrvSeries,
+                        analysis = analysis
+                    )
+                )
+            }
+        }
+        return out
+    }
+
+    fun loadRecoveryAggregate(): RecoveryAggregate {
+        val db = readableDatabase
+        val bouts = mutableListOf<RecoveryBoutRecord>()
+        db.rawQuery(
+            """
+            SELECT timestamp, peak_hr, end_hr, drop_bpm, observed_sec, tau_sec,
+                   slope_bpm_min, projected_hrr60, confidence, rest_type, context
+            FROM recovery_bouts
+            ORDER BY timestamp DESC
+            LIMIT 100
+            """.trimIndent(),
+            null
+        ).use { c ->
+            while (c.moveToNext()) {
+                bouts.add(
+                    RecoveryBoutRecord(
+                        timestamp = c.getLong(0),
+                        peakHr = c.getInt(1),
+                        endHr = c.getInt(2),
+                        dropBpm = c.getInt(3),
+                        observedSec = c.getInt(4),
+                        tauSec = c.getInt(5),
+                        slopeBpmMin = c.getInt(6),
+                        projectedHrr60 = c.getInt(7),
+                        confidence = c.getString(8),
+                        restType = c.getString(9),
+                        context = c.getString(10)
+                    )
+                )
+            }
+        }
+        val now = System.currentTimeMillis()
+        val cut7 = now - 7L * 24L * 60L * 60L * 1000L
+        val cut30 = now - 30L * 24L * 60L * 60L * 1000L
+        val b7 = bouts.filter { it.timestamp >= cut7 && it.tauSec > 0 }
+        val b30 = bouts.filter { it.timestamp >= cut30 && it.tauSec > 0 }
+
+        var latestHrr1: Int? = null
+        db.rawQuery(
+            "SELECT hrr1 FROM hrr_events WHERE hrr1 IS NOT NULL ORDER BY timestamp DESC LIMIT 1",
+            null
+        ).use { c ->
+            if (c.moveToFirst() && !c.isNull(0)) latestHrr1 = c.getInt(0)
+        }
+
+        return RecoveryAggregate(
+            avgTau7d = if (b7.isNotEmpty()) b7.map { it.tauSec }.average().toInt() else null,
+            avgEhrr7d = if (b7.isNotEmpty()) b7.map { it.projectedHrr60 }.average().toInt() else null,
+            avgTau30d = if (b30.isNotEmpty()) b30.map { it.tauSec }.average().toInt() else null,
+            avgEhrr30d = if (b30.isNotEmpty()) b30.map { it.projectedHrr60 }.average().toInt() else null,
+            latestHrr1 = latestHrr1,
+            count7d = b7.size,
+            count30d = b30.size,
+            recentBouts = bouts
+        )
     }
 
     fun upsertDailyHrv(dayIso: String, avgMs: Int, minMs: Int, maxMs: Int, count: Int) {
@@ -368,9 +483,13 @@ class SomaHealthDb(context: Context) : SQLiteOpenHelper(
         root.put("daily_hrv_trend", dailyHrvArr)
 
         val sleepArr = JSONArray()
-        db.rawQuery("SELECT start_ms, end_ms, duration_min, avg_hr, min_hr, avg_hrv_ms, deep_min, rem_min, light_min, awake_min FROM sleep_sessions ORDER BY start_ms DESC LIMIT 90", null).use { c ->
+        db.rawQuery(
+            "SELECT start_ms, end_ms, duration_min, avg_hr, min_hr, avg_hrv_ms, deep_min, rem_min, light_min, awake_min, hr_series_json, hrv_series_json, analysis_json FROM sleep_sessions ORDER BY start_ms DESC LIMIT 90",
+            null
+        ).use { c ->
+            var idx = 0
             while (c.moveToNext()) {
-                sleepArr.put(JSONObject().apply {
+                val obj = JSONObject().apply {
                     put("start", isoFmt.format(Date(c.getLong(0))))
                     put("end", isoFmt.format(Date(c.getLong(1))))
                     put("duration_min", c.getInt(2))
@@ -381,10 +500,31 @@ class SomaHealthDb(context: Context) : SQLiteOpenHelper(
                     put("rem_min", c.getInt(7))
                     put("light_min", c.getInt(8))
                     put("awake_min", c.getInt(9))
-                })
+                    if (!c.isNull(12)) {
+                        runCatching { put("dynamics_analysis", JSONObject(c.getString(12))) }
+                    }
+                    // Include full overnight HR & HRV time-series curves for the most recent 14 nights
+                    if (idx < 14) {
+                        if (!c.isNull(10)) runCatching { put("hr_curve_5m", JSONArray(c.getString(10))) }
+                        if (!c.isNull(11)) runCatching { put("hrv_curve", JSONArray(c.getString(11))) }
+                    }
+                }
+                sleepArr.put(obj)
+                idx++
             }
         }
         root.put("sleep_sessions", sleepArr)
+
+        val recAgg = loadRecoveryAggregate()
+        root.put("recovery_kinetics_summary", JSONObject().apply {
+            put("avg_tau_7d_sec", recAgg.avgTau7d ?: JSONObject.NULL)
+            put("avg_ehrr60_7d_bpm", recAgg.avgEhrr7d ?: JSONObject.NULL)
+            put("avg_tau_30d_sec", recAgg.avgTau30d ?: JSONObject.NULL)
+            put("avg_ehrr60_30d_bpm", recAgg.avgEhrr30d ?: JSONObject.NULL)
+            put("latest_hrr1_bpm", recAgg.latestHrr1 ?: JSONObject.NULL)
+            put("bouts_7d", recAgg.count7d)
+            put("bouts_30d", recAgg.count30d)
+        })
 
         val workoutsArr = JSONArray()
         db.rawQuery("SELECT timestamp, duration_sec, avg_hr, peak_hr, hrv_ms, hrr1, hrr2, z2_sec, z3_sec, vig_sec FROM workouts ORDER BY timestamp DESC LIMIT 200", null).use { c ->
@@ -482,6 +622,8 @@ class SomaHealthDb(context: Context) : SQLiteOpenHelper(
 
     fun buildClaudeMarkdownDigest(context: Context): String {
         val stats = loadStats()
+        val recAgg = loadRecoveryAggregate()
+        val latestNight = loadRecentSleepNights(1).firstOrNull()
         val export = buildFullExportJson(context)
         return buildString {
             appendLine("# Soma Watch — Health Telemetry Digest")
@@ -489,7 +631,11 @@ class SomaHealthDb(context: Context) : SQLiteOpenHelper(
             appendLine()
             appendLine("## Key Biomarkers")
             appendLine("- **HRV 7-day avg:** ${stats.avgHrv7d?.let { "$it ms" } ?: "n/a"} | **30-day avg:** ${stats.avgHrv30d?.let { "$it ms" } ?: "n/a"}")
+            appendLine("- **Recovery Kinetics (7d):** Avg τ = ${recAgg.avgTau7d?.let { "${it}s" } ?: "n/a"} | Avg eHRR-60 = ${recAgg.avgEhrr7d?.let { "-$it bpm" } ?: "n/a"} | Latest HRR-1 = ${recAgg.latestHrr1?.let { "-$it bpm" } ?: "n/a"} (${recAgg.count7d} bouts)")
             appendLine("- **Latest Sleep:** ${stats.latestSleepSummary ?: "no sleep data synced yet"}")
+            if (latestNight != null && latestNight.analysis.insights.isNotEmpty()) {
+                appendLine("- **Sleep Dynamics:** ${latestNight.analysis.insights.joinToString(" | ")}")
+            }
             appendLine("- **Recorded Workouts:** ${stats.workoutCount} | **HRR Events:** ${stats.hrrEventsCount} | **Noise Alerts:** ${stats.noiseEventsCount}")
             appendLine()
             appendLine("## Raw JSON Payload")
@@ -508,7 +654,7 @@ class SomaHealthDb(context: Context) : SQLiteOpenHelper(
 
     companion object {
         private const val DB_NAME = "soma_health.db"
-        private const val DB_VERSION = 2
+        private const val DB_VERSION = 3
 
         @Volatile
         private var instance: SomaHealthDb? = null

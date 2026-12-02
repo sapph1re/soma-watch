@@ -116,6 +116,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.math.roundToInt
 
 private object SomaColors {
     val Background = Color(0xFF000000)
@@ -259,6 +260,7 @@ fun SomaRootScreen() {
     var recordSeconds by remember { mutableIntStateOf(0) }
     var pendingWorkoutStart by remember { mutableStateOf(false) }
     var showOfflineMap by remember { mutableStateOf(false) }
+    var showRecoveryHistory by remember { mutableStateOf(false) }
 
     val locPermLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
@@ -433,6 +435,13 @@ fun SomaRootScreen() {
                 )
             }
 
+            showRecoveryHistory -> {
+                RecoveryHistoryScreen(
+                    weekly = bio.weekly,
+                    onBack = { showRecoveryHistory = false }
+                )
+            }
+
             bio.phase == WorkoutPhase.ACTIVE -> {
                 ActiveWorkoutScreen(
                     bio = bio,
@@ -552,6 +561,10 @@ fun SomaRootScreen() {
                         }
                     },
                     onOpenMap = { openOfflineMap() },
+                    onOpenRecoveryHistory = {
+                        triggerVibration(context, 40)
+                        showRecoveryHistory = true
+                    },
                     onInstallOta = {
                         triggerVibration(context, 70)
                         scope.launch { requestOtaDownloadFromPhone(context) }
@@ -569,7 +582,7 @@ fun SomaRootScreen() {
 }
 
 @Composable
-private fun MainDashboardView(
+internal fun MainDashboardView(
     bio: BiometricsUiState,
     noise: NoiseUiState,
     statusMessage: String,
@@ -588,6 +601,7 @@ private fun MainDashboardView(
     onMeasureNoiseOnce: () -> Unit,
     onStartVoice: () -> Unit,
     onOpenMap: () -> Unit,
+    onOpenRecoveryHistory: () -> Unit,
     onInstallOta: () -> Unit,
     onCheckOtaManual: () -> Unit,
     onDismissBanner: () -> Unit
@@ -887,6 +901,12 @@ private fun MainDashboardView(
 
                     Spacer(modifier = Modifier.height(1.dp))
 
+                    val hrvColor = SomaTierColors.forHrv(bio.currentHrvMs, isSleep = false)
+                    val aggTau = bio.weekly.avgTau7d ?: bio.weekly.lastTauSec
+                    val aggEhrr = bio.weekly.lastHrr1 ?: bio.weekly.avgEhrr7d ?: bio.weekly.lastProjectedHrr60
+                    val tauColor = SomaTierColors.forTau(aggTau)
+                    val ehrrColor = SomaTierColors.forHrr60(aggEhrr)
+
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceEvenly,
@@ -895,7 +915,7 @@ private fun MainDashboardView(
                         MetricMiniBadge(
                             label = if (bio.hrvSource == "HR~") "HRV~" else "HRV",
                             value = bio.currentHrvMs?.let { "${it}ms" } ?: if (bio.currentHr > 0) "…" else "--",
-                            accent = SomaColors.Cyan
+                            accent = hrvColor
                         )
                         Box(
                             modifier = Modifier
@@ -903,24 +923,26 @@ private fun MainDashboardView(
                                 .height(22.dp)
                                 .background(SomaColors.Border)
                         )
-                        val hrrLabel = when {
-                            bio.weekly.lastHrr1 != null -> "HRR-1"
-                            bio.weekly.lastTauSec != null -> "τ / eHRR"
-                            else -> "HRR"
+                        // Tappable aggregated 7-day Recovery Kinetics -> opens RecoveryHistoryScreen!
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable { onOpenRecoveryHistory() }
+                                .padding(horizontal = 4.dp, vertical = 2.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            MetricMiniBadge(
+                                label = "7d τ",
+                                value = aggTau?.let { "${it}s" } ?: "--",
+                                accent = tauColor
+                            )
+                            MetricMiniBadge(
+                                label = if (bio.weekly.lastHrr1 != null) "HRR-1" else "eHRR",
+                                value = aggEhrr?.let { "-$it" } ?: "Auto",
+                                accent = ehrrColor
+                            )
                         }
-                        val hrrValue = when {
-                            bio.weekly.lastHrr1 != null && bio.weekly.lastTauSec != null ->
-                                "-${bio.weekly.lastHrr1} • ${bio.weekly.lastTauSec}s"
-                            bio.weekly.lastHrr1 != null -> "-${bio.weekly.lastHrr1} bpm"
-                            bio.weekly.lastProjectedHrr60 != null && bio.weekly.lastTauSec != null ->
-                                "~-${bio.weekly.lastProjectedHrr60} • ${bio.weekly.lastTauSec}s"
-                            else -> "Auto"
-                        }
-                        MetricMiniBadge(
-                            label = hrrLabel,
-                            value = hrrValue,
-                            accent = SomaColors.Emerald
-                        )
                     }
                 }
             }
@@ -1447,7 +1469,7 @@ private fun rememberCurrentClockText(tickKey: Any?): String {
 }
 
 @Composable
-private fun ActiveWorkoutScreen(
+internal fun ActiveWorkoutScreen(
     bio: BiometricsUiState,
     onOpenMap: () -> Unit,
     onStartHrr: () -> Unit,
@@ -1467,10 +1489,6 @@ private fun ActiveWorkoutScreen(
     val totalActiveSec = (bio.sessionZone2Sec + bio.sessionZone3Sec + bio.sessionVigorousSec).coerceAtLeast(1)
     val ringDenomSec = maxOf(bio.elapsedSeconds, totalActiveSec, 60).toFloat()
 
-    val z2Min = bio.sessionZone2Sec / 60
-    val z3Min = bio.sessionZone3Sec / 60
-    val vigMin = bio.sessionVigorousSec / 60
-
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -1487,39 +1505,39 @@ private fun ActiveWorkoutScreen(
             endAngle = 270f,
             indicatorColor = activeZoneColor,
             trackColor = Color(0xFF151C28),
-            strokeWidth = 4.5.dp
+            strokeWidth = 4.dp
         )
 
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 14.dp, vertical = 10.dp),
+                .padding(top = 12.dp, bottom = 24.dp, start = 16.dp, end = 16.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.SpaceBetween
         ) {
-            // Top: Crisp Watch Clock + Large Run Timer (lighter weight, larger size for running legibility)
+            // Top: Crisp Watch Clock + Large Run Timer
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Text(
                     text = if (bio.wasAutoStarted) "$clockText • AUTO" else clockText,
                     color = SomaColors.TextSecondary,
-                    fontSize = 15.sp,
+                    fontSize = 14.sp,
                     fontWeight = FontWeight.Normal,
                     style = TextStyle(fontFeatureSettings = "tnum")
                 )
                 Text(
                     text = formatDuration(bio.elapsedSeconds),
                     color = SomaColors.TextPrimary,
-                    fontSize = 25.sp,
+                    fontSize = 23.sp,
                     fontWeight = FontWeight.Medium,
                     style = TextStyle(fontFeatureSettings = "tnum")
                 )
             }
 
-            // Middle: Giant Open-Weight BPM + Zone + Circular Zone Progress Rings (matching Complication UX!)
+            // Middle: Giant Open-Weight BPM + Zone + Color-coded HRV + 3 Circular Zone Rings
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
+                verticalArrangement = Arrangement.spacedBy(3.dp)
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -1528,7 +1546,7 @@ private fun ActiveWorkoutScreen(
                     Text(
                         text = if (bio.currentHr > 0) "${bio.currentHr}" else "--",
                         color = SomaColors.TextPrimary,
-                        fontSize = 52.sp,
+                        fontSize = 48.sp,
                         fontWeight = FontWeight.Medium,
                         style = TextStyle(fontFeatureSettings = "tnum")
                     )
@@ -1537,12 +1555,12 @@ private fun ActiveWorkoutScreen(
                         Text(
                             text = if (bio.currentZone in 1..5) "Z${bio.currentZone}" else "BPM",
                             color = activeZoneColor,
-                            fontSize = 19.sp,
+                            fontSize = 18.sp,
                             fontWeight = FontWeight.SemiBold
                         )
                         Text(
                             text = bio.currentHrvMs?.let { "${it}ms" } ?: "HRV --",
-                            color = SomaColors.Cyan,
+                            color = SomaTierColors.forHrv(bio.currentHrvMs, isSleep = false),
                             fontSize = 14.sp,
                             fontWeight = FontWeight.Normal,
                             style = TextStyle(fontFeatureSettings = "tnum")
@@ -1550,7 +1568,7 @@ private fun ActiveWorkoutScreen(
                     }
                 }
 
-                // 3 Circular Zone Progress Rings (Z2, Z3, Z4+) — instant visual recognition matching Complication!
+                // 3 Circular Zone Progress Rings (Z2, Z3, Z4+)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceEvenly,
@@ -1558,44 +1576,52 @@ private fun ActiveWorkoutScreen(
                 ) {
                     WorkoutZoneRing(
                         label = "Z2",
-                        minutes = z2Min,
+                        seconds = bio.sessionZone2Sec,
                         fraction = (bio.sessionZone2Sec / ringDenomSec).coerceIn(0f, 1f),
-                        hasAny = bio.sessionZone2Sec > 0,
                         color = SomaColors.Emerald
                     )
                     WorkoutZoneRing(
                         label = "Z3",
-                        minutes = z3Min,
+                        seconds = bio.sessionZone3Sec,
                         fraction = (bio.sessionZone3Sec / ringDenomSec).coerceIn(0f, 1f),
-                        hasAny = bio.sessionZone3Sec > 0,
                         color = SomaColors.Amber
                     )
                     WorkoutZoneRing(
                         label = "Z4+",
-                        minutes = vigMin,
+                        seconds = bio.sessionVigorousSec,
                         fraction = (bio.sessionVigorousSec / ringDenomSec).coerceIn(0f, 1f),
-                        hasAny = bio.sessionVigorousSec > 0,
                         color = SomaColors.Coral
                     )
                 }
 
-                // Single clean, readable status line: Recovery Kinetics when active, else Session + 7d Load
+                // Color-coded Recovery Kinetics or Session + 7d Load status line
                 if (bio.latestBout != null && bio.sessionRecoveryBouts.isNotEmpty()) {
                     val b = bio.latestBout
-                    Text(
-                        text = "τ ${b.tauSec}s • eHRR -${b.projectedHrr60}",
-                        color = SomaColors.Emerald,
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Medium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        style = TextStyle(fontFeatureSettings = "tnum")
-                    )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "τ ${b.tauSec}s",
+                            color = SomaTierColors.forTau(b.tauSec),
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium,
+                            style = TextStyle(fontFeatureSettings = "tnum")
+                        )
+                        Text("•", color = SomaColors.TextMuted, fontSize = 12.sp)
+                        Text(
+                            text = "eHRR -${b.projectedHrr60}",
+                            color = SomaTierColors.forHrr60(b.projectedHrr60),
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium,
+                            style = TextStyle(fontFeatureSettings = "tnum")
+                        )
+                    }
                 } else {
                     Text(
                         text = "+${bio.sessionCardioLoadMin} load • 7d ${bio.weekly.cardioLoadMinutes}",
                         color = SomaColors.Cyan,
-                        fontSize = 14.sp,
+                        fontSize = 13.sp,
                         fontWeight = FontWeight.Medium,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -1604,36 +1630,29 @@ private fun ActiveWorkoutScreen(
                 }
             }
 
-            // Bottom: Compact HRR Cooldown + Offline Map + Stop Controls
+            // Bottom: Compact controls tucked safely inside the round watch lower chord!
             Row(
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(50))
                         .background(SomaColors.EmeraldContainer)
                         .clickable { onStartHrr() }
-                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                        .padding(horizontal = 9.dp, vertical = 4.dp),
+                    contentAlignment = Alignment.Center
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.SelfImprovement,
-                        contentDescription = "HRR Cooldown",
-                        tint = SomaColors.Emerald,
-                        modifier = Modifier.size(15.dp)
-                    )
                     Text(
                         text = "HRR",
                         color = SomaColors.Emerald,
-                        fontSize = 12.sp,
+                        fontSize = 11.sp,
                         fontWeight = FontWeight.Medium
                     )
                 }
                 Box(
                     modifier = Modifier
-                        .size(32.dp)
+                        .size(28.dp)
                         .clip(CircleShape)
                         .background(Color(0xFF0E3A54))
                         .clickable { onOpenMap() },
@@ -1643,28 +1662,21 @@ private fun ActiveWorkoutScreen(
                         imageVector = Icons.Rounded.Map,
                         contentDescription = "Offline Map",
                         tint = SomaColors.Cyan,
-                        modifier = Modifier.size(16.dp)
+                        modifier = Modifier.size(15.dp)
                     )
                 }
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(50))
                         .background(Color(0xFF3A121D))
                         .clickable { onStopNow() }
-                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                        .padding(horizontal = 9.dp, vertical = 4.dp),
+                    contentAlignment = Alignment.Center
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Stop,
-                        contentDescription = "Stop",
-                        tint = SomaColors.Coral,
-                        modifier = Modifier.size(15.dp)
-                    )
                     Text(
                         text = "End",
                         color = SomaColors.Coral,
-                        fontSize = 12.sp,
+                        fontSize = 11.sp,
                         fontWeight = FontWeight.Medium
                     )
                 }
@@ -1676,18 +1688,23 @@ private fun ActiveWorkoutScreen(
 @Composable
 private fun WorkoutZoneRing(
     label: String,
-    minutes: Int,
+    seconds: Int,
     fraction: Float,
-    hasAny: Boolean,
     color: Color
 ) {
+    val hasAny = seconds > 0
+    val displayText = when {
+        seconds <= 0 -> "0"
+        seconds < 60 -> "<1"
+        else -> "${(seconds / 60.0).roundToInt()}"
+    }
     val animatedProgress by animateFloatAsState(
         targetValue = if (hasAny) fraction.coerceAtLeast(0.08f) else 0f,
         animationSpec = tween(350, easing = FastOutSlowInEasing),
         label = "workoutZoneRing_$label"
     )
     Box(
-        modifier = Modifier.size(54.dp),
+        modifier = Modifier.size(50.dp),
         contentAlignment = Alignment.Center
     ) {
         CircularProgressIndicator(
@@ -1697,13 +1714,13 @@ private fun WorkoutZoneRing(
             endAngle = 270f,
             indicatorColor = color,
             trackColor = Color(0xFF1F2937),
-            strokeWidth = 4.5.dp
+            strokeWidth = 4.dp
         )
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             Text(
-                text = "$minutes",
+                text = displayText,
                 color = SomaColors.TextPrimary,
-                fontSize = 20.sp,
+                fontSize = if (displayText.length >= 2) 17.sp else 19.sp,
                 fontWeight = FontWeight.Medium,
                 style = TextStyle(fontFeatureSettings = "tnum")
             )
@@ -1759,7 +1776,7 @@ private fun HeartRateSparkline(
 }
 
 @Composable
-private fun HrrRecoveryScreen(
+internal fun HrrRecoveryScreen(
     bio: BiometricsUiState,
     onFinishEarly: () -> Unit
 ) {

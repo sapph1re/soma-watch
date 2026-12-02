@@ -106,7 +106,10 @@ class MobileMainActivity : ComponentActivity() {
         MobileBiometricsStore.loadLastSummary(this)?.let {
             SomaMobileState.setLastBioSummary(it)
         }
-        SomaMobileState.setHealthDbStats(SomaHealthDb.get(this).loadStats())
+        val db = SomaHealthDb.get(this)
+        SomaMobileState.setHealthDbStats(db.loadStats())
+        SomaMobileState.setSleepNights(db.loadRecentSleepNights(14))
+        SomaMobileState.setRecoveryAggregate(db.loadRecoveryAggregate())
         setContent {
             MaterialTheme(colorScheme = darkColorScheme()) {
                 Surface(
@@ -133,6 +136,8 @@ fun SomaCompanionScreen() {
     val latestRelease by SomaMobileState.latestRelease.collectAsState()
     val lastBio by SomaMobileState.lastBioSummary.collectAsState()
     val dbStats by SomaMobileState.healthDbStats.collectAsState()
+    val sleepNights by SomaMobileState.sleepNights.collectAsState()
+    val recoveryAgg by SomaMobileState.recoveryAggregate.collectAsState()
     val hcStatus by SomaMobileState.healthConnectStatus.collectAsState()
     val localApiUrl by SomaLocalApiServer.runningUrl.collectAsState()
     val isBusy by SomaMobileState.isBusy.collectAsState()
@@ -150,7 +155,10 @@ fun SomaCompanionScreen() {
             scope.launch {
                 SomaMobileState.setHealthConnectStatus("Syncing 30 days of sleep & HRV...")
                 val res = HealthConnectManager.syncLast30Days(context)
-                SomaMobileState.setHealthDbStats(SomaHealthDb.get(context).loadStats())
+                val db = SomaHealthDb.get(context)
+                SomaMobileState.setHealthDbStats(db.loadStats())
+                SomaMobileState.setSleepNights(db.loadRecentSleepNights(14))
+                SomaMobileState.setRecoveryAggregate(db.loadRecoveryAggregate())
                 SomaMobileState.setHealthConnectStatus(
                     res.fold(onSuccess = { it }, onFailure = { "Error: ${it.localizedMessage}" })
                 )
@@ -533,6 +541,12 @@ fun SomaCompanionScreen() {
             }
         }
 
+        // 1a-0. Recovery Kinetics (Aggregated τ, eHRR-60 & HRR-1 + Tappable History Graph)
+        RecoveryKineticsCard(aggregate = recoveryAgg)
+
+        // 1a-1. Overnight Sleep Dynamics (Full-Night HR & HRV Graphs + Analysis)
+        OvernightSleepDynamicsCard(nights = sleepNights)
+
         // 1a. Offline Watch Map (Phone-Free GPS Running Map)
         Card(
             modifier = Modifier.fillMaxWidth(),
@@ -682,7 +696,7 @@ fun SomaCompanionScreen() {
                             Text("7d Avg HRV", color = CompanionColors.TextSecondary, fontSize = 11.sp)
                             Text(
                                 text = dbStats.avgHrv7d?.let { "${it}ms" } ?: "--",
-                                color = CompanionColors.Cyan,
+                                color = SomaTierColors.forHrv(dbStats.avgHrv7d, isSleep = true),
                                 fontSize = 16.sp,
                                 fontWeight = FontWeight.Bold
                             )
@@ -698,7 +712,7 @@ fun SomaCompanionScreen() {
                             Text("30d Avg HRV", color = CompanionColors.TextSecondary, fontSize = 11.sp)
                             Text(
                                 text = dbStats.avgHrv30d?.let { "${it}ms" } ?: "--",
-                                color = CompanionColors.Purple,
+                                color = SomaTierColors.forHrv(dbStats.avgHrv30d, isSleep = true),
                                 fontSize = 16.sp,
                                 fontWeight = FontWeight.Bold
                             )
@@ -726,7 +740,10 @@ fun SomaCompanionScreen() {
                                 if (HealthConnectManager.hasAllPermissions(context)) {
                                     SomaMobileState.setHealthConnectStatus("Syncing sleep & HRV...")
                                     val res = HealthConnectManager.syncLast30Days(context)
-                                    SomaMobileState.setHealthDbStats(SomaHealthDb.get(context).loadStats())
+                                    val db = SomaHealthDb.get(context)
+                                    SomaMobileState.setHealthDbStats(db.loadStats())
+                                    SomaMobileState.setSleepNights(db.loadRecentSleepNights(14))
+                                    SomaMobileState.setRecoveryAggregate(db.loadRecoveryAggregate())
                                     SomaMobileState.setHealthConnectStatus(
                                         res.fold(onSuccess = { it }, onFailure = { "Error: ${it.localizedMessage}" })
                                     )

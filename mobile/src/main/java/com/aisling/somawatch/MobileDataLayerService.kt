@@ -62,6 +62,7 @@ class MobileDataLayerService : WearableListenerService() {
                     )
                     db.writeExportFile(this)
                     SomaMobileState.setHealthDbStats(db.loadStats())
+                    SomaMobileState.setRecoveryAggregate(db.loadRecoveryAggregate())
                     SomaMobileState.recordWatchMessage(
                         "Recovery (${j.optString("context")}): τ=${j.optInt("tauSec")}s, eHRR60=-${j.optInt("projectedHrr60")} bpm"
                     )
@@ -86,6 +87,7 @@ class MobileDataLayerService : WearableListenerService() {
                     db.insertWorkout(summary, z3)
                     db.writeExportFile(this)
                     SomaMobileState.setHealthDbStats(db.loadStats())
+                    SomaMobileState.setRecoveryAggregate(db.loadRecoveryAggregate())
                     SomaMobileState.setLastBioSummary(summary)
                     SomaMobileState.recordWatchMessage(
                         "Workout: ${summary.durationSec / 60}m • Avg ${summary.avgHr} BPM • Load ${summary.weeklyCardioLoadMin}/${summary.weeklyCardioLoadGoal} eq (Z2-3 ${summary.weeklyAerobicMin}m)"
@@ -117,6 +119,7 @@ class MobileDataLayerService : WearableListenerService() {
                     db.insertHrrEvent(j.optLong("timestamp", System.currentTimeMillis()), "passive", peak, hrr1, hrr2)
                     db.writeExportFile(this)
                     SomaMobileState.setHealthDbStats(db.loadStats())
+                    SomaMobileState.setRecoveryAggregate(db.loadRecoveryAggregate())
                     SomaMobileState.recordWatchMessage("Passive HRR (peak $peak): -${hrr1 ?: "?"} / -${hrr2 ?: "?"} BPM")
                 }
             }
