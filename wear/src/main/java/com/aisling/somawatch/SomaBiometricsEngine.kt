@@ -111,10 +111,7 @@ object SomaBiometricsEngine : SensorEventListener {
     private val hrEstRrWindowMs = ArrayDeque<Double>(24)
     private var hasRealIbi = false
     private var lastHrBeatTimestampNs = 0L
-    private var lastPpgVal = 0.0
-    private var prevPpgRising = false
-    private var lastPpgPeakNs = 0L
-    private var ppgBaseline = 0.0
+    private val ppgIbiExtractor = PpgIbiExtractor()
     private var lastHrSum = 0L
     private var lastHrCount = 0L
     @Volatile
@@ -408,6 +405,7 @@ object SomaBiometricsEngine : SensorEventListener {
         lastActiveHrCount = 0L
         lastActiveZone1Sec = 0
         ibiWindowMs.clear()
+        ppgIbiExtractor.reset()
         continuousHrrTracker.reset()
 
         // Retroactively credit pre-buffer (Samsung-Health-style backdating for Auto-Cardio)
@@ -865,9 +863,20 @@ object SomaBiometricsEngine : SensorEventListener {
                 if (ibiMsDirect != null) {
                     hasRealIbi = true
                     pushIbiSample(ibiMsDirect)
-                } else if (values[0] > 5000f) {
-                    // 2) Raw PPG optical waveform -> lightweight real-time peak-to-peak IBI detector
-                    processRawPpgPeak(values[0].toDouble(), event.timestamp)
+                } else {
+                    // 2) Decode Samsung Galaxy Watch 8 raw 24-bit PPG ADC bits -> parabolic sub-ms IBI
+                    val rawPpg = ppgIbiExtractor.decodeSamsungHrRawPacket(values)
+                    if (rawPpg != null) {
+                        val ibiMs = ppgIbiExtractor.onPpgSample(
+                            rawSample = rawPpg,
+                            timestampNs = event.timestamp,
+                            referenceHrBpm = _state.value.currentHr
+                        )
+                        if (ibiMs != null) {
+                            hasRealIbi = true
+                            pushIbiSample(ibiMs)
+                        }
+                    }
                 }
 
                 val rawHr = values[0].roundToInt()
@@ -887,28 +896,6 @@ object SomaBiometricsEngine : SensorEventListener {
                 }
             }
         }
-    }
-
-    private fun processRawPpgPeak(sample: Double, timestampNs: Long) {
-        if (ppgBaseline == 0.0) {
-            ppgBaseline = sample
-            lastPpgVal = sample
-            return
-        }
-        ppgBaseline = ppgBaseline * 0.96 + sample * 0.04
-        val rising = sample > lastPpgVal
-        if (prevPpgRising && !rising && lastPpgVal > ppgBaseline) {
-            if (lastPpgPeakNs > 0L) {
-                val ibiMs = (timestampNs - lastPpgPeakNs) / 1_000_000.0
-                if (ibiMs in 350.0..1500.0) {
-                    hasRealIbi = true
-                    pushIbiSample(ibiMs)
-                }
-            }
-            lastPpgPeakNs = timestampNs
-        }
-        prevPpgRising = rising
-        lastPpgVal = sample
     }
 
     private fun pushEstimatedRrFromHr(rrMs: Double) {
@@ -949,6 +936,9 @@ object SomaBiometricsEngine : SensorEventListener {
                 sumSqDiff += diff * diff
             }
             val rmssd = sqrt(sumSqDiff / (list.size - 1)).roundToInt().coerceIn(5, 220)
+            if (list.size == 6 || list.size == 12 || list.size == 20) {
+                Log.i(TAG, "PPG IBI RMSSD=${rmssd}ms (n=${list.size}, lastIbi=${ibiMs.roundToInt()}ms)")
+            }
             _state.update {
                 it.copy(
                     currentHrvMs = rmssd,
