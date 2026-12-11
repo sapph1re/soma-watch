@@ -112,6 +112,29 @@ class SomaHealthDb(context: Context) : SQLiteOpenHelper(
             """.trimIndent()
         )
         createRecoveryBoutsTable(db)
+        createWatchOvernightAndLogsTables(db)
+    }
+
+    private fun createWatchOvernightAndLogsTables(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS watch_sleep_samples (
+                timestamp INTEGER PRIMARY KEY,
+                hr INTEGER NOT NULL,
+                hrv_ms INTEGER,
+                ibi_count INTEGER NOT NULL DEFAULT 0
+            )
+            """.trimIndent()
+        )
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS watch_event_logs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                timestamp INTEGER NOT NULL,
+                message TEXT NOT NULL
+            )
+            """.trimIndent()
+        )
     }
 
     private fun createRecoveryBoutsTable(db: SQLiteDatabase) {
@@ -143,6 +166,9 @@ class SomaHealthDb(context: Context) : SQLiteOpenHelper(
             runCatching { db.execSQL("ALTER TABLE sleep_sessions ADD COLUMN hr_series_json TEXT") }
             runCatching { db.execSQL("ALTER TABLE sleep_sessions ADD COLUMN hrv_series_json TEXT") }
             runCatching { db.execSQL("ALTER TABLE sleep_sessions ADD COLUMN analysis_json TEXT") }
+        }
+        if (oldVersion < 4) {
+            createWatchOvernightAndLogsTables(db)
         }
     }
 
@@ -263,8 +289,138 @@ class SomaHealthDb(context: Context) : SQLiteOpenHelper(
         writableDatabase.insertWithOnConflict("sleep_sessions", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
     }
 
+    fun insertWatchSleepSamplesBatch(jsonArrayStr: String): Int {
+        var inserted = 0
+        val dayFmt = SimpleDateFormat("yyyy-MM-dd", Locale.US)
+        runCatching {
+            val arr = JSONArray(jsonArrayStr)
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val ts = o.optLong("timestamp", 0L)
+                val hr = o.optInt("hr", 0)
+                if (ts <= 0L || hr !in 30..160) continue
+                val hrvRaw = o.optInt("hrvMs", -1)
+                val hrvMs = hrvRaw.takeIf { it in 5..220 }
+                val ibiCount = o.optInt("ibiCount", 0)
+                val cv = ContentValues().apply {
+                    put("timestamp", ts)
+                    put("hr", hr)
+                    if (hrvMs != null) put("hrv_ms", hrvMs)
+                    put("ibi_count", ibiCount)
+                }
+                writableDatabase.insertWithOnConflict("watch_sleep_samples", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+                if (hrvMs != null) {
+                    upsertDailyHrvSample(dayFmt.format(Date(ts)), hrvMs)
+                }
+                inserted++
+            }
+        }
+        return inserted
+    }
+
+    fun insertWatchEventLog(message: String, timestamp: Long = System.currentTimeMillis()) {
+        val cv = ContentValues().apply {
+            put("timestamp", timestamp)
+            put("message", message)
+        }
+        writableDatabase.insert("watch_event_logs", null, cv)
+        // Prune to keep last 120 logs
+        runCatching {
+            writableDatabase.execSQL(
+                "DELETE FROM watch_event_logs WHERE id NOT IN (SELECT id FROM watch_event_logs ORDER BY timestamp DESC LIMIT 120)"
+            )
+        }
+    }
+
+    fun loadRecentWatchLogs(limit: Int = 30): List<WatchLogEntry> {
+        val out = mutableListOf<WatchLogEntry>()
+        readableDatabase.rawQuery(
+            "SELECT timestamp, message FROM watch_event_logs ORDER BY timestamp DESC LIMIT ?",
+            arrayOf(limit.toString())
+        ).use { c ->
+            while (c.moveToNext()) {
+                out.add(WatchLogEntry(timestamp = c.getLong(0), message = c.getString(1)))
+            }
+        }
+        return out
+    }
+
+    fun loadRecentWorkouts(limit: Int = 30): List<WorkoutRecord> {
+        val out = mutableListOf<WorkoutRecord>()
+        readableDatabase.rawQuery(
+            """
+            SELECT timestamp, duration_sec, avg_hr, peak_hr, hrv_ms, hrr1, hrr2, z2_sec, z3_sec, vig_sec
+            FROM workouts
+            ORDER BY timestamp DESC
+            LIMIT ?
+            """.trimIndent(),
+            arrayOf(limit.toString())
+        ).use { c ->
+            while (c.moveToNext()) {
+                out.add(
+                    WorkoutRecord(
+                        timestamp = c.getLong(0),
+                        durationSec = c.getInt(1),
+                        avgHr = c.getInt(2),
+                        peakHr = c.getInt(3),
+                        hrvMs = if (c.isNull(4)) null else c.getInt(4),
+                        hrr1 = if (c.isNull(5)) null else c.getInt(5),
+                        hrr2 = if (c.isNull(6)) null else c.getInt(6),
+                        z2Sec = c.getInt(7),
+                        z3Sec = c.getInt(8),
+                        vigSec = c.getInt(9)
+                    )
+                )
+            }
+        }
+        return out
+    }
+
+    fun loadDailyHrvTrend(limit: Int = 30): List<DailyHrvPoint> {
+        val out = mutableListOf<DailyHrvPoint>()
+        readableDatabase.rawQuery(
+            "SELECT day_iso, avg_hrv_ms, min_hrv_ms, max_hrv_ms, sample_count FROM daily_hrv ORDER BY day_iso DESC LIMIT ?",
+            arrayOf(limit.toString())
+        ).use { c ->
+            while (c.moveToNext()) {
+                out.add(
+                    DailyHrvPoint(
+                        dayIso = c.getString(0),
+                        avgHrvMs = c.getInt(1),
+                        minHrvMs = c.getInt(2),
+                        maxHrvMs = c.getInt(3),
+                        sampleCount = c.getInt(4)
+                    )
+                )
+            }
+        }
+        return out.reversed() // chronological for trend chart
+    }
+
+    private data class RawWatchSleepSample(val ts: Long, val hr: Int, val hrvMs: Int?)
+
+    private fun loadWatchSleepSamplesSince(sinceMs: Long): List<RawWatchSleepSample> {
+        val out = mutableListOf<RawWatchSleepSample>()
+        readableDatabase.rawQuery(
+            "SELECT timestamp, hr, hrv_ms FROM watch_sleep_samples WHERE timestamp >= ? ORDER BY timestamp ASC",
+            arrayOf(sinceMs.toString())
+        ).use { c ->
+            while (c.moveToNext()) {
+                out.add(
+                    RawWatchSleepSample(
+                        ts = c.getLong(0),
+                        hr = c.getInt(1),
+                        hrvMs = if (c.isNull(2)) null else c.getInt(2)
+                    )
+                )
+            }
+        }
+        return out
+    }
+
     fun loadRecentSleepNights(limit: Int = 14): List<SleepNightDetail> {
-        val out = mutableListOf<SleepNightDetail>()
+        val watchSamples = loadWatchSleepSamplesSince(System.currentTimeMillis() - 35L * 24L * 3600_000L)
+        val hcNights = mutableListOf<SleepNightDetail>()
         readableDatabase.rawQuery(
             """
             SELECT start_ms, end_ms, duration_min, avg_hr, min_hr, avg_hrv_ms,
@@ -277,34 +433,126 @@ class SomaHealthDb(context: Context) : SQLiteOpenHelper(
             arrayOf(limit.toString())
         ).use { c ->
             while (c.moveToNext()) {
+                val startMs = c.getLong(0)
+                val endMs = c.getLong(1)
                 val durMin = c.getInt(2)
-                val hrSeries = SleepDynamicsAnalyzer.parseHrSeries(if (c.isNull(10)) null else c.getString(10))
-                val hrvSeries = SleepDynamicsAnalyzer.parseHrvSeries(if (c.isNull(11)) null else c.getString(11))
-                val analysis = if (!c.isNull(12)) {
-                    SleepDynamicsAnalyzer.parseAnalysis(c.getString(12))
-                } else {
-                    SleepDynamicsAnalyzer.analyze(durMin, hrSeries, hrvSeries)
+                var hrSeries = SleepDynamicsAnalyzer.parseHrSeries(if (c.isNull(10)) null else c.getString(10))
+                var hrvSeries = SleepDynamicsAnalyzer.parseHrvSeries(if (c.isNull(11)) null else c.getString(11))
+                val matchingWatch = watchSamples.filter { it.ts in (startMs - 15 * 60_000L)..(endMs + 15 * 60_000L) }
+                var source = "Health Connect"
+                var enriched = false
+
+                if (matchingWatch.isNotEmpty()) {
+                    source = "HC + Watch"
+                    if (hrSeries.size < 4) {
+                        hrSeries = matchingWatch.map { s ->
+                            SleepHrPoint(
+                                offsetMin = ((s.ts - startMs) / 60_000L).toInt().coerceIn(0, durMin),
+                                hr = s.hr
+                            )
+                        }
+                        enriched = true
+                    }
+                    val watchHrvPts = matchingWatch.mapNotNull { s ->
+                        s.hrvMs?.let { v ->
+                            SleepHrvPoint(
+                                offsetMin = ((s.ts - startMs) / 60_000L).toInt().coerceIn(0, durMin),
+                                hrvMs = v
+                            )
+                        }
+                    }
+                    if (watchHrvPts.size > hrvSeries.size) {
+                        hrvSeries = watchHrvPts
+                        enriched = true
+                    }
                 }
-                out.add(
+
+                val parsedAnalysis = if (!c.isNull(12)) SleepDynamicsAnalyzer.parseAnalysis(c.getString(12)) else null
+                val analysis = if (parsedAnalysis == null || enriched || (hrSeries.size >= 4 && parsedAnalysis.baselineHr == null)) {
+                    SleepDynamicsAnalyzer.analyze(durMin, hrSeries, hrvSeries)
+                } else {
+                    parsedAnalysis
+                }
+                val avgHr = if (!c.isNull(3)) c.getInt(3) else hrSeries.map { it.hr }.takeIf { it.isNotEmpty() }?.average()?.toInt()
+                val minHr = if (!c.isNull(4)) c.getInt(4) else hrSeries.minOfOrNull { it.hr }
+                val avgHrv = analysis.hrvCleanAvgMs ?: if (c.isNull(5)) null else c.getInt(5)
+
+                hcNights.add(
                     SleepNightDetail(
-                        startMs = c.getLong(0),
-                        endMs = c.getLong(1),
+                        startMs = startMs,
+                        endMs = endMs,
                         durationMin = durMin,
-                        avgHr = if (c.isNull(3)) null else c.getInt(3),
-                        minHr = if (c.isNull(4)) null else c.getInt(4),
-                        avgHrvMs = if (c.isNull(5)) null else c.getInt(5),
+                        avgHr = avgHr,
+                        minHr = minHr,
+                        avgHrvMs = avgHrv,
                         deepMin = c.getInt(6),
                         remMin = c.getInt(7),
                         lightMin = c.getInt(8),
                         awakeMin = c.getInt(9),
                         hrSeries = hrSeries,
                         hrvSeries = hrvSeries,
-                        analysis = analysis
+                        analysis = analysis,
+                        source = source
                     )
                 )
             }
         }
-        return out
+
+        // Auto-assemble watch-native sleep nights for any contiguous overnight clusters not covered by Health Connect
+        val orphanSamples = watchSamples.filter { s ->
+            hcNights.none { n -> s.ts in (n.startMs - 30 * 60_000L)..(n.endMs + 30 * 60_000L) }
+        }
+        val clusters = mutableListOf<MutableList<RawWatchSleepSample>>()
+        for (s in orphanSamples) {
+            val lastCluster = clusters.lastOrNull()
+            if (lastCluster == null || (s.ts - lastCluster.last().ts) > 90 * 60_000L) {
+                clusters.add(mutableListOf(s))
+            } else {
+                lastCluster.add(s)
+            }
+        }
+        val watchNativeNights = clusters.mapNotNull { cl ->
+            if (cl.size < 4) return@mapNotNull null
+            val startMs = cl.first().ts
+            val endMs = cl.last().ts
+            val durMin = ((endMs - startMs) / 60_000L).toInt()
+            if (durMin < 90) return@mapNotNull null
+            val hrSeries = cl.map { s ->
+                SleepHrPoint(
+                    offsetMin = ((s.ts - startMs) / 60_000L).toInt().coerceAtLeast(0),
+                    hr = s.hr
+                )
+            }
+            val hrvSeries = cl.mapNotNull { s ->
+                s.hrvMs?.let { v ->
+                    SleepHrvPoint(
+                        offsetMin = ((s.ts - startMs) / 60_000L).toInt().coerceAtLeast(0),
+                        hrvMs = v
+                    )
+                }
+            }
+            val analysis = SleepDynamicsAnalyzer.analyze(durMin, hrSeries, hrvSeries)
+            SleepNightDetail(
+                startMs = startMs,
+                endMs = endMs,
+                durationMin = durMin,
+                avgHr = cl.map { it.hr }.average().toInt(),
+                minHr = cl.minOf { it.hr },
+                avgHrvMs = analysis.hrvCleanAvgMs,
+                deepMin = 0,
+                remMin = 0,
+                lightMin = 0,
+                awakeMin = 0,
+                hrSeries = hrSeries,
+                hrvSeries = hrvSeries,
+                analysis = analysis,
+                source = "Soma Watch"
+            )
+        }
+
+        return (hcNights + watchNativeNights)
+            .sortedByDescending { it.startMs }
+            .take(limit)
     }
 
     fun loadRecoveryAggregate(): RecoveryAggregate {
@@ -617,6 +865,15 @@ class SomaHealthDb(context: Context) : SQLiteOpenHelper(
         }
         root.put("recent_telemetry", telArr)
 
+        val logArr = JSONArray()
+        loadRecentWatchLogs(40).forEach { entry ->
+            logArr.put(JSONObject().apply {
+                put("timestamp", isoFmt.format(Date(entry.timestamp)))
+                put("message", entry.message)
+            })
+        }
+        root.put("watch_event_logs", logArr)
+
         return root
     }
 
@@ -654,7 +911,7 @@ class SomaHealthDb(context: Context) : SQLiteOpenHelper(
 
     companion object {
         private const val DB_NAME = "soma_health.db"
-        private const val DB_VERSION = 3
+        private const val DB_VERSION = 4
 
         @Volatile
         private var instance: SomaHealthDb? = null

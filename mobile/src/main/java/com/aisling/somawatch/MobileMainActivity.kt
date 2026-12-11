@@ -33,37 +33,46 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.DirectionsRun
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.CloudDownload
+import androidx.compose.material.icons.rounded.Dashboard
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
-import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.Hub
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Map
 import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.NightsStay
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.SystemUpdate
+import androidx.compose.material.icons.rounded.Terminal
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material.icons.rounded.Watch
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
-import androidx.core.content.ContextCompat
-import androidx.core.content.FileProvider
-import androidx.health.connect.client.PermissionController
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -76,28 +85,46 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
+import androidx.health.connect.client.PermissionController
 import com.google.android.gms.wearable.Wearable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+enum class CompanionTab(val label: String, val icon: ImageVector) {
+    TODAY("Today", Icons.Rounded.Dashboard),
+    SLEEP("Sleep", Icons.Rounded.NightsStay),
+    CARDIO("Cardio", Icons.AutoMirrored.Rounded.DirectionsRun),
+    STUDIO("Studio", Icons.Rounded.Watch)
+}
 
 private object CompanionColors {
-    val Bg = Color(0xFF050810)
-    val CardBg = Color(0xFF0E1420)
-    val CardBorder = Color(0xFF1E293B)
+    val Bg = Color(0xFF05070C)
+    val NavBar = Color(0xFF090D16)
+    val CardBg = Color(0xFF0C121E)
+    val CardInner = Color(0xFF111A2B)
+    val CardBorder = Color(0xFF1C273D)
     val Cyan = Color(0xFF38BDF8)
     val Indigo = Color(0xFF6366F1)
     val Emerald = Color(0xFF10B981)
     val Coral = Color(0xFFF43F5E)
-    val Purple = Color(0xFF8B5CF6)
-    val SlateButton = Color(0xFF1E293B)
+    val Purple = Color(0xFFA855F7)
+    val SlateButton = Color(0xFF1B263B)
     val TextPrimary = Color(0xFFF8FAFC)
     val TextSecondary = Color(0xFF94A3B8)
+    val TextMuted = Color(0xFF64748B)
 }
 
 class MobileMainActivity : ComponentActivity() {
@@ -107,9 +134,7 @@ class MobileMainActivity : ComponentActivity() {
             SomaMobileState.setLastBioSummary(it)
         }
         val db = SomaHealthDb.get(this)
-        SomaMobileState.setHealthDbStats(db.loadStats())
-        SomaMobileState.setSleepNights(db.loadRecentSleepNights(14))
-        SomaMobileState.setRecoveryAggregate(db.loadRecoveryAggregate())
+        SomaMobileState.refreshFromDb(db)
         setContent {
             MaterialTheme(colorScheme = darkColorScheme()) {
                 Surface(
@@ -138,9 +163,14 @@ fun SomaCompanionScreen() {
     val dbStats by SomaMobileState.healthDbStats.collectAsState()
     val sleepNights by SomaMobileState.sleepNights.collectAsState()
     val recoveryAgg by SomaMobileState.recoveryAggregate.collectAsState()
+    val recentWorkouts by SomaMobileState.recentWorkouts.collectAsState()
+    val dailyHrvTrend by SomaMobileState.dailyHrvTrend.collectAsState()
+    val watchLogs by SomaMobileState.watchEventLogs.collectAsState()
     val hcStatus by SomaMobileState.healthConnectStatus.collectAsState()
     val localApiUrl by SomaLocalApiServer.runningUrl.collectAsState()
     val isBusy by SomaMobileState.isBusy.collectAsState()
+
+    var selectedTab by remember { mutableStateOf(CompanionTab.TODAY) }
 
     val savedGoals = remember { MobileBiometricsStore.loadGoals(context) }
     var maxHrInput by remember { mutableStateOf(savedGoals.first.toString()) }
@@ -155,10 +185,7 @@ fun SomaCompanionScreen() {
             scope.launch {
                 SomaMobileState.setHealthConnectStatus("Syncing 30 days of sleep & HRV...")
                 val res = HealthConnectManager.syncLast30Days(context)
-                val db = SomaHealthDb.get(context)
-                SomaMobileState.setHealthDbStats(db.loadStats())
-                SomaMobileState.setSleepNights(db.loadRecentSleepNights(14))
-                SomaMobileState.setRecoveryAggregate(db.loadRecoveryAggregate())
+                SomaMobileState.refreshFromDb(SomaHealthDb.get(context))
                 SomaMobileState.setHealthConnectStatus(
                     res.fold(onSuccess = { it }, onFailure = { "Error: ${it.localizedMessage}" })
                 )
@@ -212,7 +239,7 @@ fun SomaCompanionScreen() {
         if (ok) {
             launchOfflineMapSync()
         } else {
-            mapSyncStatus = "Location permission needed to cache your local running area"
+            mapSyncStatus = "Location permission needed to cache your running area"
         }
     }
 
@@ -232,1006 +259,1243 @@ fun SomaCompanionScreen() {
         refreshConnectedWatch(context)
     }
 
+    fun triggerHealthConnectSync() {
+        scope.launch {
+            if (!HealthConnectManager.isAvailable(context)) {
+                SomaMobileState.setHealthConnectStatus("Install Health Connect from Google Play to sync Samsung Health")
+                return@launch
+            }
+            if (HealthConnectManager.hasAllPermissions(context)) {
+                SomaMobileState.setHealthConnectStatus("Syncing 30 days of sleep & HRV...")
+                val res = HealthConnectManager.syncLast30Days(context)
+                SomaMobileState.refreshFromDb(SomaHealthDb.get(context))
+                SomaMobileState.setHealthConnectStatus(
+                    res.fold(onSuccess = { it }, onFailure = { "Error: ${it.localizedMessage}" })
+                )
+            } else {
+                hcPermLauncher.launch(HealthConnectManager.REQUIRED_PERMISSIONS)
+            }
+        }
+    }
+
+    SomaCompanionScaffold(
+        selectedTab = selectedTab,
+        onSelectTab = { selectedTab = it },
+        connectedWatch = connectedWatch,
+        lastWatchMessage = lastWatchMessage,
+        agentStatus = agentStatus,
+        otaStatus = otaStatus,
+        otaProgress = otaProgress,
+        latestRelease = latestRelease,
+        lastBio = lastBio,
+        dbStats = dbStats,
+        sleepNights = sleepNights,
+        recoveryAgg = recoveryAgg,
+        recentWorkouts = recentWorkouts,
+        dailyHrvTrend = dailyHrvTrend,
+        watchLogs = watchLogs,
+        hcStatus = hcStatus,
+        localApiUrl = localApiUrl,
+        isBusy = isBusy,
+        maxHrInput = maxHrInput,
+        onMaxHrChange = { maxHrInput = it.filter { c -> c.isDigit() }.take(3) },
+        z2GoalInput = z2GoalInput,
+        onZ2GoalChange = { z2GoalInput = it.filter { c -> c.isDigit() }.take(3) },
+        vigGoalInput = vigGoalInput,
+        onVigGoalChange = { vigGoalInput = it.filter { c -> c.isDigit() }.take(3) },
+        noiseDbInput = noiseDbInput,
+        onNoiseDbChange = { noiseDbInput = it.filter { c -> c.isDigit() }.take(3) },
+        onSaveGoals = {
+            val maxHr = (maxHrInput.toIntOrNull() ?: 190).coerceIn(130, 225)
+            val z2Goal = (z2GoalInput.toIntOrNull() ?: 150).coerceIn(30, 600)
+            val vigGoal = (vigGoalInput.toIntOrNull() ?: 75).coerceIn(15, 300)
+            val noiseDb = (noiseDbInput.toIntOrNull() ?: 85).coerceIn(65, 110)
+            MobileBiometricsStore.saveGoals(context, maxHr, z2Goal, vigGoal, noiseDb)
+            scope.launch { syncGoalsToWatch(context, maxHr, z2Goal, vigGoal, noiseDb) }
+        },
+        onSyncHealthConnect = { triggerHealthConnectSync() },
+        onOpenHealthConnectSettings = {
+            runCatching { context.startActivity(HealthConnectManager.createHealthConnectSettingsIntent()) }
+        },
+        onRefreshWatch = { scope.launch { refreshConnectedWatch(context) } },
+        onPingWatch = { scope.launch { pingWatch(context) } },
+        mapPackInfo = mapPackInfo,
+        mapStyle = mapStyle,
+        onMapStyleChange = { mapStyle = it },
+        mapSyncStatus = mapSyncStatus,
+        isSyncingMap = isSyncingMap,
+        onDownloadMap = {
+            val hasLoc = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
+                ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+            if (hasLoc) {
+                launchOfflineMapSync()
+            } else {
+                mapLocPermLauncher.launch(
+                    arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)
+                )
+            }
+        },
+        promptDraft = promptDraft,
+        onPromptDraftChange = { promptDraft = it },
+        onVoicePrompt = {
+            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                putExtra(RecognizerIntent.EXTRA_PROMPT, "Describe a feature or metric for Soma Watch")
+            }
+            speechLauncher.launch(intent)
+        },
+        onSendIssue = {
+            val text = promptDraft.trim()
+            if (text.isNotEmpty()) {
+                promptDraft = ""
+                scope.launch { GitHubJulesClient.createJulesIssue(context, text, source = "Phone") }
+            }
+        },
+        onCheckOta = { scope.launch { GitHubOtaManager.checkLatestRelease() } },
+        onPushWatchOta = { url, tag ->
+            scope.launch { GitHubOtaManager.pushWearOtaToWatch(context, url, tag) }
+        },
+        onInstallPhoneOta = { url, _ ->
+            scope.launch { GitHubOtaManager.downloadAndInstallMobileOta(context, url) }
+        },
+        onToggleLocalApi = { enabled ->
+            if (enabled) SomaLocalApiServer.start(context) else SomaLocalApiServer.stop()
+        },
+        onShareExport = {
+            scope.launch {
+                val file = SomaHealthDb.get(context).writeExportFile(context)
+                val uri = FileProvider.getUriForFile(context, "${BuildConfig.APPLICATION_ID}.fileprovider", file)
+                val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                    type = "application/json"
+                    putExtra(Intent.EXTRA_STREAM, uri)
+                    putExtra(Intent.EXTRA_SUBJECT, "Soma Watch Health Export (for Claude Code)")
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                context.startActivity(Intent.createChooser(shareIntent, "Share Health JSON"))
+            }
+        },
+        tokenInput = tokenInput,
+        onTokenChange = { tokenInput = it; tokenSavedNotice = false },
+        tokenSavedNotice = tokenSavedNotice,
+        geminiKeyInput = geminiKeyInput,
+        onGeminiKeyChange = { geminiKeyInput = it; geminiSavedNotice = false },
+        geminiSavedNotice = geminiSavedNotice,
+        showKeysSection = showKeysSection,
+        onToggleKeysSection = { showKeysSection = !showKeysSection },
+        onSaveKeys = {
+            GitHubJulesClient.saveToken(context, tokenInput)
+            GeminiVoiceClient.saveApiKey(context, geminiKeyInput)
+            tokenSavedNotice = tokenInput.isNotBlank()
+            geminiSavedNotice = geminiKeyInput.isNotBlank()
+            if (tokenSavedNotice && geminiSavedNotice) showKeysSection = false
+            SomaMobileState.setJulesStatus("Keys saved locally!")
+        }
+    )
+}
+
+@Composable
+fun SomaCompanionScaffold(
+    selectedTab: CompanionTab,
+    onSelectTab: (CompanionTab) -> Unit,
+    connectedWatch: String,
+    lastWatchMessage: String,
+    agentStatus: String,
+    otaStatus: String,
+    otaProgress: Float?,
+    latestRelease: GitHubReleaseInfo?,
+    lastBio: SyncedBiometricsSummary?,
+    dbStats: HealthDbStats,
+    sleepNights: List<SleepNightDetail>,
+    recoveryAgg: RecoveryAggregate,
+    recentWorkouts: List<WorkoutRecord>,
+    dailyHrvTrend: List<DailyHrvPoint>,
+    watchLogs: List<WatchLogEntry>,
+    hcStatus: String,
+    localApiUrl: String?,
+    isBusy: Boolean,
+    maxHrInput: String = "190",
+    onMaxHrChange: (String) -> Unit = {},
+    z2GoalInput: String = "150",
+    onZ2GoalChange: (String) -> Unit = {},
+    vigGoalInput: String = "75",
+    onVigGoalChange: (String) -> Unit = {},
+    noiseDbInput: String = "85",
+    onNoiseDbChange: (String) -> Unit = {},
+    onSaveGoals: () -> Unit = {},
+    onSyncHealthConnect: () -> Unit = {},
+    onOpenHealthConnectSettings: () -> Unit = {},
+    onRefreshWatch: () -> Unit = {},
+    onPingWatch: () -> Unit = {},
+    mapPackInfo: OfflineMapPackInfo? = null,
+    mapStyle: String = "voyager",
+    onMapStyleChange: (String) -> Unit = {},
+    mapSyncStatus: String = "",
+    isSyncingMap: Boolean = false,
+    onDownloadMap: () -> Unit = {},
+    promptDraft: String = "",
+    onPromptDraftChange: (String) -> Unit = {},
+    onVoicePrompt: () -> Unit = {},
+    onSendIssue: () -> Unit = {},
+    onCheckOta: () -> Unit = {},
+    onPushWatchOta: (String, String) -> Unit = { _, _ -> },
+    onInstallPhoneOta: (String, String) -> Unit = { _, _ -> },
+    onToggleLocalApi: (Boolean) -> Unit = {},
+    onShareExport: () -> Unit = {},
+    tokenInput: String = "",
+    onTokenChange: (String) -> Unit = {},
+    tokenSavedNotice: Boolean = true,
+    geminiKeyInput: String = "",
+    onGeminiKeyChange: (String) -> Unit = {},
+    geminiSavedNotice: Boolean = true,
+    showKeysSection: Boolean = false,
+    onToggleKeysSection: () -> Unit = {},
+    onSaveKeys: () -> Unit = {}
+) {
     val isWatchConnected = !connectedWatch.startsWith("Not connected") &&
         !connectedWatch.startsWith("Searching") &&
         !connectedWatch.startsWith("Data Layer error")
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(CompanionColors.Bg)
-            .statusBarsPadding()
-            .navigationBarsPadding()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 20.dp, vertical = 14.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
-    ) {
-        // Header + Quick Watch Connection Pill
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(
-                    modifier = Modifier
-                        .size(10.dp)
-                        .clip(CircleShape)
-                        .background(CompanionColors.Cyan)
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(
-                    text = "SOMA WATCH",
-                    color = CompanionColors.TextPrimary,
-                    fontSize = 24.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    letterSpacing = 1.6.sp
-                )
-            }
-            Text(
-                text = "v${BuildConfig.VERSION_NAME} (#${BuildConfig.VERSION_CODE}) • ${BuildConfig.GITHUB_REPO}",
-                color = CompanionColors.TextSecondary,
-                fontSize = 12.sp
-            )
-            Surface(
-                shape = RoundedCornerShape(50),
-                color = CompanionColors.CardBg,
-                border = BorderStroke(
-                    1.dp,
-                    if (isWatchConnected) CompanionColors.Emerald.copy(alpha = 0.45f) else CompanionColors.CardBorder
-                ),
-                modifier = Modifier.clickable { scope.launch { refreshConnectedWatch(context) } }
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+    Scaffold(
+        containerColor = CompanionColors.Bg,
+        bottomBar = {
+            Column(modifier = Modifier.background(CompanionColors.NavBar)) {
+                HorizontalDivider(color = CompanionColors.CardBorder, thickness = 1.dp)
+                NavigationBar(
+                    containerColor = CompanionColors.NavBar,
+                    tonalElevation = 0.dp,
+                    modifier = Modifier.navigationBarsPadding()
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(7.dp)
-                            .clip(CircleShape)
-                            .background(if (isWatchConnected) CompanionColors.Emerald else CompanionColors.TextSecondary)
-                    )
-                    Text(
-                        text = connectedWatch,
-                        color = if (isWatchConnected) CompanionColors.Emerald else CompanionColors.TextSecondary,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1
-                    )
-                    Icon(
-                        imageVector = Icons.Rounded.Refresh,
-                        contentDescription = "Refresh watch link",
-                        tint = CompanionColors.TextSecondary,
-                        modifier = Modifier.size(13.dp)
-                    )
-                }
-            }
-        }
-
-        // 1. Biometrics & Weekly Cardio Budget Card
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(20.dp),
-            border = BorderStroke(1.dp, CompanionColors.CardBorder),
-            colors = CardDefaults.cardColors(containerColor = CompanionColors.CardBg)
-        ) {
-            Column(
-                modifier = Modifier.padding(18.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        imageVector = Icons.Rounded.Favorite,
-                        contentDescription = null,
-                        tint = CompanionColors.Emerald,
-                        modifier = Modifier.size(20.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = "Biometrics & Cardio Budget",
-                        color = CompanionColors.TextPrimary,
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-
-                if (lastBio != null) {
-                    val b = lastBio!!
-                    val loadFrac = (b.weeklyCardioLoadMin.toFloat() / b.weeklyCardioLoadGoal.coerceAtLeast(1)).coerceIn(0f, 1f)
-                    val aeroFrac = (b.weeklyAerobicMin.toFloat() / b.weeklyZ2Goal.coerceAtLeast(1)).coerceIn(0f, 1f)
-                    val vigFrac = (b.weeklyVigMin.toFloat() / b.weeklyVigGoal.coerceAtLeast(1)).coerceIn(0f, 1f)
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text(
-                            text = "Blueprint Cardio Load",
-                            color = CompanionColors.TextPrimary,
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Text(
-                            text = "${b.weeklyCardioLoadMin} / ${b.weeklyCardioLoadGoal} eq (${(loadFrac * 100).toInt()}%)",
-                            color = CompanionColors.Cyan,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                    LinearProgressIndicator(
-                        progress = { loadFrac },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(7.dp)
-                            .clip(RoundedCornerShape(50)),
-                        color = CompanionColors.Cyan,
-                        trackColor = CompanionColors.SlateButton
-                    )
-                    Text(
-                        text = "Weighted eq.min: Z2 ×1.0 • Z3 ×1.5 • Z4–5 ×2.0",
-                        color = CompanionColors.TextSecondary,
-                        fontSize = 11.sp
-                    )
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text(
-                            text = "Aerobic Z2–Z3 (Z2 ${b.weeklyZ2Min}m + Z3 ${b.weeklyZ3Min}m)",
-                            color = CompanionColors.TextPrimary,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        Text(
-                            text = "${b.weeklyAerobicMin} / ${b.weeklyZ2Goal} min (${(aeroFrac * 100).toInt()}%)",
-                            color = CompanionColors.Emerald,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    }
-                    LinearProgressIndicator(
-                        progress = { aeroFrac },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(6.dp)
-                            .clip(RoundedCornerShape(50)),
-                        color = CompanionColors.Emerald,
-                        trackColor = CompanionColors.SlateButton
-                    )
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text(
-                            text = "Zone 4–5 (HIIT)",
-                            color = CompanionColors.TextPrimary,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        Text(
-                            text = "${b.weeklyVigMin} / ${b.weeklyVigGoal} min (${(vigFrac * 100).toInt()}%)",
-                            color = CompanionColors.Coral,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    }
-                    LinearProgressIndicator(
-                        progress = { vigFrac },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(6.dp)
-                            .clip(RoundedCornerShape(50)),
-                        color = CompanionColors.Coral,
-                        trackColor = CompanionColors.SlateButton
-                    )
-
-                    val hrrText = buildString {
-                        if (b.hrr1 >= 0) append("HRR-1: -${b.hrr1}  ")
-                        if (b.hrr2 >= 0) append("HRR-2: -${b.hrr2}  ")
-                        if (b.hrvMs > 0) append("HRV: ${b.hrvMs}ms")
-                    }
-                    val zonesText = buildString {
-                        append("Load +${b.sessionCardioLoadMin} eq")
-                        append(" • Z2 ${formatMinSec(b.sessionZ2Sec)}")
-                        if (b.sessionZ3Sec > 0) append(" • Z3 ${formatMinSec(b.sessionZ3Sec)}")
-                        append(" • HIIT ${formatMinSec(b.sessionVigSec)}")
-                        if (b.sessionZ1Sec > 0) append(" • Z1 ${formatMinSec(b.sessionZ1Sec)}")
-                    }
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = Color(0xFF131B2B),
-                        border = BorderStroke(1.dp, CompanionColors.CardBorder),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(3.dp)
-                        ) {
-                            Text(
-                                text = "Last Session: ${formatMinSec(b.durationSec)} • Avg/Peak ${b.avgHr}/${b.peakHr} BPM",
-                                color = CompanionColors.TextPrimary,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                            Text(
-                                text = zonesText,
-                                color = CompanionColors.TextSecondary,
-                                fontSize = 12.sp
-                            )
-                            if (hrrText.isNotBlank()) {
-                                Text(
-                                    text = hrrText,
-                                    color = CompanionColors.Cyan,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Medium
+                    CompanionTab.entries.forEach { tab ->
+                        val active = selectedTab == tab
+                        NavigationBarItem(
+                            selected = active,
+                            onClick = { onSelectTab(tab) },
+                            icon = {
+                                Icon(
+                                    imageVector = tab.icon,
+                                    contentDescription = tab.label,
+                                    modifier = Modifier.size(22.dp)
                                 )
-                            }
-                        }
-                    }
-                } else {
-                    Text(
-                        text = "Start a \"Run / Cardio\" workout on your watch — session stats, HRV, HRR, and weekly progress sync here automatically.",
-                        color = CompanionColors.TextSecondary,
-                        fontSize = 12.sp
-                    )
-                }
-
-                // 2x2 Grid so labels never clip or crowd each other
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        OutlinedTextField(
-                            value = maxHrInput,
-                            onValueChange = { maxHrInput = it.filter { ch -> ch.isDigit() } },
-                            modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(12.dp),
-                            label = { Text("Max HR (bpm)", fontSize = 11.sp) },
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                            singleLine = true
-                        )
-                        OutlinedTextField(
-                            value = noiseDbInput,
-                            onValueChange = { noiseDbInput = it.filter { ch -> ch.isDigit() } },
-                            modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(12.dp),
-                            label = { Text("Noise Alert (dB)", fontSize = 11.sp) },
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                            singleLine = true
+                            },
+                            label = {
+                                Text(
+                                    text = tab.label,
+                                    fontSize = 11.sp,
+                                    fontWeight = if (active) FontWeight.Bold else FontWeight.Medium
+                                )
+                            },
+                            colors = NavigationBarItemDefaults.colors(
+                                selectedIconColor = CompanionColors.Cyan,
+                                selectedTextColor = CompanionColors.Cyan,
+                                unselectedIconColor = CompanionColors.TextMuted,
+                                unselectedTextColor = CompanionColors.TextMuted,
+                                indicatorColor = CompanionColors.Cyan.copy(alpha = 0.14f)
+                            )
                         )
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        OutlinedTextField(
-                            value = z2GoalInput,
-                            onValueChange = { z2GoalInput = it.filter { ch -> ch.isDigit() } },
-                            modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(12.dp),
-                            label = { Text("Zone 2 Goal (min)", fontSize = 11.sp) },
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                            singleLine = true
-                        )
-                        OutlinedTextField(
-                            value = vigGoalInput,
-                            onValueChange = { vigGoalInput = it.filter { ch -> ch.isDigit() } },
-                            modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(12.dp),
-                            label = { Text("HIIT Goal (min)", fontSize = 11.sp) },
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                            singleLine = true
-                        )
-                    }
-                }
-
-                Button(
-                    onClick = {
-                        val mHr = maxHrInput.toIntOrNull() ?: 185
-                        val z2 = z2GoalInput.toIntOrNull() ?: 150
-                        val vig = vigGoalInput.toIntOrNull() ?: 75
-                        val noiseDb = noiseDbInput.toIntOrNull() ?: 85
-                        MobileBiometricsStore.saveGoals(context, mHr, z2, vig, noiseDb)
-                        scope.launch { syncGoalsToWatch(context, mHr, z2, vig, noiseDb) }
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(12.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = CompanionColors.SlateButton,
-                        contentColor = Color.White
-                    )
-                ) {
-                    Text("Sync Goals & Threshold to Watch")
                 }
             }
         }
-
-        // 1a-0. Recovery Kinetics (Aggregated τ, eHRR-60 & HRR-1 + Tappable History Graph)
-        RecoveryKineticsCard(aggregate = recoveryAgg)
-
-        // 1a-1. Overnight Sleep Dynamics (Full-Night HR & HRV Graphs + Analysis)
-        OvernightSleepDynamicsCard(nights = sleepNights)
-
-        // 1a. Offline Watch Map (Phone-Free GPS Running Map)
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(20.dp),
-            border = BorderStroke(1.dp, CompanionColors.CardBorder),
-            colors = CardDefaults.cardColors(containerColor = CompanionColors.CardBg)
+    ) { innerPadding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(CompanionColors.Bg)
+                .statusBarsPadding()
+                .padding(bottom = innerPadding.calculateBottomPadding())
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 18.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            Column(
-                modifier = Modifier.padding(18.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+            // Sleek Brand Header
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        imageVector = Icons.Rounded.Map,
-                        contentDescription = null,
-                        tint = CompanionColors.Cyan,
-                        modifier = Modifier.size(20.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = "Offline Watch Map (Phone-Free GPS)",
-                        color = CompanionColors.TextPrimary,
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-
-                Text(
-                    text = mapPackInfo?.let { info ->
-                        val styleLabel = if (info.style == "dark") "Dark OLED" else "Daylight"
-                        val kb = info.sizeBytes / 1024
-                        "Cached: ${info.tileCount} tiles (${kb} KB) • $styleLabel • ${String.format("%.4f, %.4f", info.centerLat, info.centerLon)}"
-                    } ?: "Caches a ~12 km area (z13–z16) around your location onto Galaxy Watch 8 so you can view a live GPS map while running without your phone.",
-                    color = CompanionColors.TextSecondary,
-                    fontSize = 12.sp
-                )
-
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf("voyager" to "Daylight (Sun)", "dark" to "Dark OLED").forEach { (key, label) ->
-                        val selected = mapStyle == key
+                Column {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = "SOMA",
+                            color = CompanionColors.TextPrimary,
+                            fontSize = 22.sp,
+                            fontWeight = FontWeight.Black,
+                            letterSpacing = 2.sp
+                        )
                         Surface(
                             shape = RoundedCornerShape(50),
-                            color = if (selected) CompanionColors.Cyan.copy(alpha = 0.18f) else CompanionColors.SlateButton,
-                            border = BorderStroke(
-                                1.dp,
-                                if (selected) CompanionColors.Cyan else CompanionColors.CardBorder
-                            ),
-                            modifier = Modifier.clickable(enabled = !isSyncingMap) { mapStyle = key }
+                            color = CompanionColors.CardInner,
+                            border = BorderStroke(1.dp, CompanionColors.CardBorder)
                         ) {
                             Text(
-                                text = label,
-                                color = if (selected) CompanionColors.Cyan else CompanionColors.TextSecondary,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                text = "v${BuildConfig.VERSION_NAME}",
+                                color = CompanionColors.TextMuted,
+                                fontSize = 10.sp,
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
                             )
                         }
                     }
-                }
-
-                if (mapSyncStatus.isNotBlank()) {
                     Text(
-                        text = mapSyncStatus,
-                        color = if (mapSyncStatus.contains("error", ignoreCase = true)) Color(0xFFF43F5E) else CompanionColors.Emerald,
+                        text = when (selectedTab) {
+                            CompanionTab.TODAY -> "Daily Readiness & Longevity"
+                            CompanionTab.SLEEP -> "Sleep & Overnight HRV Lab"
+                            CompanionTab.CARDIO -> "Cardio Zones & Recovery Kinetics"
+                            CompanionTab.STUDIO -> "Watch Studio & Cloud Dev"
+                        },
+                        color = CompanionColors.TextSecondary,
                         fontSize = 12.sp
                     )
                 }
 
-                Button(
-                    onClick = {
-                        val fineOk = ContextCompat.checkSelfPermission(
-                            context,
-                            Manifest.permission.ACCESS_FINE_LOCATION
-                        ) == PackageManager.PERMISSION_GRANTED
-                        val coarseOk = ContextCompat.checkSelfPermission(
-                            context,
-                            Manifest.permission.ACCESS_COARSE_LOCATION
-                        ) == PackageManager.PERMISSION_GRANTED
-                        if (fineOk || coarseOk) {
-                            launchOfflineMapSync()
-                        } else {
-                            mapLocPermLauncher.launch(
-                                arrayOf(
-                                    Manifest.permission.ACCESS_FINE_LOCATION,
-                                    Manifest.permission.ACCESS_COARSE_LOCATION
-                                )
-                            )
-                        }
-                    },
-                    enabled = !isSyncingMap,
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(12.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = CompanionColors.Cyan,
-                        contentColor = Color(0xFF04131E)
-                    )
+                // Live Watch Pill
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = if (isWatchConnected) CompanionColors.Emerald.copy(alpha = 0.12f) else CompanionColors.CardBg,
+                    border = BorderStroke(
+                        1.dp,
+                        if (isWatchConnected) CompanionColors.Emerald.copy(alpha = 0.4f) else CompanionColors.CardBorder
+                    ),
+                    modifier = Modifier.clickable { onSelectTab(CompanionTab.STUDIO) }
                 ) {
-                    Text(
-                        text = if (isSyncingMap) "Syncing Offline Map..." else "Download & Sync My Area to Watch",
-                        fontWeight = FontWeight.Bold
-                    )
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(if (isWatchConnected) CompanionColors.Emerald else CompanionColors.TextMuted)
+                        )
+                        Text(
+                            text = if (isWatchConnected) "Watch 8" else "Offline",
+                            color = if (isWatchConnected) CompanionColors.Emerald else CompanionColors.TextSecondary,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
                 }
             }
-        }
 
-        // 1b. Sleep (Health Connect), Longitudinal HRV & Claude Code Export / Local API Card
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(20.dp),
-            border = BorderStroke(1.dp, CompanionColors.CardBorder),
-            colors = CardDefaults.cardColors(containerColor = CompanionColors.CardBg)
+            when (selectedTab) {
+                CompanionTab.TODAY -> TodayTabContent(
+                    lastBio = lastBio,
+                    dbStats = dbStats,
+                    sleepNights = sleepNights,
+                    recoveryAgg = recoveryAgg,
+                    latestRelease = latestRelease,
+                    onOpenCardio = { onSelectTab(CompanionTab.CARDIO) },
+                    onOpenSleep = { onSelectTab(CompanionTab.SLEEP) },
+                    onOpenStudio = { onSelectTab(CompanionTab.STUDIO) },
+                    onSyncHealthConnect = onSyncHealthConnect
+                )
+
+                CompanionTab.SLEEP -> SleepTabContent(
+                    sleepNights = sleepNights,
+                    dailyHrvTrend = dailyHrvTrend,
+                    hcStatus = hcStatus,
+                    onSyncHealthConnect = onSyncHealthConnect,
+                    onOpenHealthConnectSettings = onOpenHealthConnectSettings
+                )
+
+                CompanionTab.CARDIO -> CardioTabContent(
+                    lastBio = lastBio,
+                    recoveryAgg = recoveryAgg,
+                    recentWorkouts = recentWorkouts,
+                    maxHrInput = maxHrInput,
+                    onMaxHrChange = onMaxHrChange,
+                    z2GoalInput = z2GoalInput,
+                    onZ2GoalChange = onZ2GoalChange,
+                    vigGoalInput = vigGoalInput,
+                    onVigGoalChange = onVigGoalChange,
+                    noiseDbInput = noiseDbInput,
+                    onNoiseDbChange = onNoiseDbChange,
+                    onSaveGoals = onSaveGoals
+                )
+
+                CompanionTab.STUDIO -> StudioTabContent(
+                    connectedWatch = connectedWatch,
+                    lastWatchMessage = lastWatchMessage,
+                    watchLogs = watchLogs,
+                    onRefreshWatch = onRefreshWatch,
+                    onPingWatch = onPingWatch,
+                    mapPackInfo = mapPackInfo,
+                    mapStyle = mapStyle,
+                    onMapStyleChange = onMapStyleChange,
+                    mapSyncStatus = mapSyncStatus,
+                    isSyncingMap = isSyncingMap,
+                    onDownloadMap = onDownloadMap,
+                    agentStatus = agentStatus,
+                    promptDraft = promptDraft,
+                    onPromptDraftChange = onPromptDraftChange,
+                    onVoicePrompt = onVoicePrompt,
+                    onSendIssue = onSendIssue,
+                    otaStatus = otaStatus,
+                    otaProgress = otaProgress,
+                    latestRelease = latestRelease,
+                    isBusy = isBusy,
+                    onCheckOta = onCheckOta,
+                    onPushWatchOta = onPushWatchOta,
+                    onInstallPhoneOta = onInstallPhoneOta,
+                    localApiUrl = localApiUrl,
+                    onToggleLocalApi = onToggleLocalApi,
+                    onShareExport = onShareExport,
+                    tokenInput = tokenInput,
+                    onTokenChange = onTokenChange,
+                    tokenSavedNotice = tokenSavedNotice,
+                    geminiKeyInput = geminiKeyInput,
+                    onGeminiKeyChange = onGeminiKeyChange,
+                    geminiSavedNotice = geminiSavedNotice,
+                    showKeysSection = showKeysSection,
+                    onToggleKeysSection = onToggleKeysSection,
+                    onSaveKeys = onSaveKeys
+                )
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+        }
+    }
+}
+
+@Composable
+private fun TodayTabContent(
+    lastBio: SyncedBiometricsSummary?,
+    dbStats: HealthDbStats,
+    sleepNights: List<SleepNightDetail>,
+    recoveryAgg: RecoveryAggregate,
+    latestRelease: GitHubReleaseInfo?,
+    onOpenCardio: () -> Unit,
+    onOpenSleep: () -> Unit,
+    onOpenStudio: () -> Unit,
+    onSyncHealthConnect: () -> Unit
+) {
+    val latestNight = sleepNights.firstOrNull()
+    val sleepHrv = latestNight?.analysis?.hrvCleanAvgMs ?: latestNight?.avgHrvMs ?: dbStats.avgHrv7d
+
+    // 1. Hero 7-Day Blueprint Load Ring
+    BlueprintHeroCard(summary = lastBio, onClick = onOpenCardio)
+
+    // 2. Color-Coded Core Biomarkers Strip
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        TierKpiTile(
+            title = "Sleep HRV",
+            value = sleepHrv?.let { "${it}ms" } ?: "--",
+            subtitle = SomaTierColors.hrvLabel(sleepHrv, isSleep = true),
+            color = SomaTierColors.forHrv(sleepHrv, isSleep = true),
+            modifier = Modifier
+                .weight(1f)
+                .clickable { onOpenSleep() }
+        )
+        TierKpiTile(
+            title = "7d Avg τ",
+            value = recoveryAgg.avgTau7d?.let { "${it}s" } ?: "--",
+            subtitle = SomaTierColors.tauLabel(recoveryAgg.avgTau7d),
+            color = SomaTierColors.forTau(recoveryAgg.avgTau7d),
+            modifier = Modifier
+                .weight(1f)
+                .clickable { onOpenCardio() }
+        )
+        TierKpiTile(
+            title = "HRR-1",
+            value = recoveryAgg.latestHrr1?.let { "-$it" } ?: "--",
+            subtitle = SomaTierColors.hrrLabel(recoveryAgg.latestHrr1),
+            color = SomaTierColors.forHrr60(recoveryAgg.latestHrr1),
+            modifier = Modifier
+                .weight(1f)
+                .clickable { onOpenCardio() }
+        )
+    }
+
+    // 3. Latest Sleep Snapshot Card (taps into full Sleep Lab)
+    val clockFmt = remember { SimpleDateFormat("HH:mm", Locale.US) }
+    val dayFmt = remember { SimpleDateFormat("EEE, MMM dd", Locale.US) }
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onOpenSleep() },
+        shape = RoundedCornerShape(22.dp),
+        border = BorderStroke(1.dp, CompanionColors.CardBorder),
+        colors = CardDefaults.cardColors(containerColor = CompanionColors.CardBg)
+    ) {
+        Column(
+            modifier = Modifier.padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Column(
-                modifier = Modifier.padding(18.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(
-                        imageVector = Icons.Rounded.Bedtime,
+                        imageVector = Icons.Rounded.NightsStay,
                         contentDescription = null,
                         tint = CompanionColors.Purple,
-                        modifier = Modifier.size(20.dp)
+                        modifier = Modifier.size(19.dp)
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        text = "Sleep, HRV & Claude Code",
+                        text = if (latestNight != null) "Last Night • ${dayFmt.format(Date(latestNight.endMs))}" else "Overnight Sleep & HRV",
                         color = CompanionColors.TextPrimary,
-                        fontSize = 16.sp,
+                        fontSize = 15.sp,
                         fontWeight = FontWeight.Bold
                     )
                 }
-
-                Text(
-                    text = hcStatus,
-                    color = CompanionColors.Cyan,
-                    fontSize = 12.sp
+                Icon(
+                    imageVector = Icons.Rounded.ChevronRight,
+                    contentDescription = "Open Sleep Lab",
+                    tint = CompanionColors.TextSecondary
                 )
+            }
 
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = Color(0xFF131B2B),
-                        border = BorderStroke(1.dp, CompanionColors.CardBorder),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
-                            Text("7d Avg HRV", color = CompanionColors.TextSecondary, fontSize = 11.sp)
-                            Text(
-                                text = dbStats.avgHrv7d?.let { "${it}ms" } ?: "--",
-                                color = SomaTierColors.forHrv(dbStats.avgHrv7d, isSleep = true),
-                                fontSize = 16.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-                    }
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = Color(0xFF131B2B),
-                        border = BorderStroke(1.dp, CompanionColors.CardBorder),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
-                            Text("30d Avg HRV", color = CompanionColors.TextSecondary, fontSize = 11.sp)
-                            Text(
-                                text = dbStats.avgHrv30d?.let { "${it}ms" } ?: "--",
-                                color = SomaTierColors.forHrv(dbStats.avgHrv30d, isSleep = true),
-                                fontSize = 16.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-                    }
-                }
-
+            if (latestNight == null) {
                 Text(
-                    text = buildString {
-                        dbStats.latestSleepSummary?.let { append("Latest sleep: $it\n") }
-                        append("SQLite DB: ${dbStats.sleepCount} nights • ${dbStats.workoutCount} workouts • ${dbStats.hrrEventsCount} HRR • ${dbStats.noiseEventsCount} noise")
-                    },
+                    text = "Tap to sync Health Connect or view Soma Watch's overnight BioActive HR & HRV curves.",
                     color = CompanionColors.TextSecondary,
                     fontSize = 12.sp
                 )
-
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Button(
-                        onClick = {
-                            scope.launch {
-                                if (!HealthConnectManager.isAvailable(context)) {
-                                    SomaMobileState.setHealthConnectStatus("Install or enable Health Connect in Android Settings")
-                                    return@launch
-                                }
-                                if (HealthConnectManager.hasAllPermissions(context)) {
-                                    SomaMobileState.setHealthConnectStatus("Syncing sleep & HRV...")
-                                    val res = HealthConnectManager.syncLast30Days(context)
-                                    val db = SomaHealthDb.get(context)
-                                    SomaMobileState.setHealthDbStats(db.loadStats())
-                                    SomaMobileState.setSleepNights(db.loadRecentSleepNights(14))
-                                    SomaMobileState.setRecoveryAggregate(db.loadRecoveryAggregate())
-                                    SomaMobileState.setHealthConnectStatus(
-                                        res.fold(onSuccess = { it }, onFailure = { "Error: ${it.localizedMessage}" })
-                                    )
-                                } else {
-                                    hcPermLauncher.launch(HealthConnectManager.REQUIRED_PERMISSIONS)
-                                }
-                            }
-                        },
-                        modifier = Modifier.weight(1f),
-                        shape = RoundedCornerShape(12.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = CompanionColors.Purple,
-                            contentColor = Color.White
-                        )
-                    ) {
-                        Text("Sync Sleep / HRV", fontSize = 12.sp)
-                    }
-
-                    Button(
-                        onClick = {
-                            runCatching {
-                                val file = SomaHealthDb.get(context).writeExportFile(context)
-                                val uri = FileProvider.getUriForFile(
-                                    context,
-                                    "${context.packageName}.fileprovider",
-                                    file
-                                )
-                                val share = Intent(Intent.ACTION_SEND).apply {
-                                    type = "application/json"
-                                    putExtra(Intent.EXTRA_STREAM, uri)
-                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                }
-                                context.startActivity(Intent.createChooser(share, "Export Soma Health JSON"))
-                            }
-                        },
-                        shape = RoundedCornerShape(12.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = CompanionColors.SlateButton,
-                            contentColor = Color.White
-                        )
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Share,
-                            contentDescription = "Export",
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("JSON", fontSize = 12.sp)
-                    }
-                }
-
-                // Local Wi-Fi HTTP API toggle for Claude Code
+            } else {
+                val hrs = latestNight.durationMin / 60
+                val mins = latestNight.durationMin % 60
+                val patColor = SomaTierColors.forTierName(latestNight.analysis.hrPatternTier)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Hub,
-                            contentDescription = null,
-                            tint = if (localApiUrl != null) CompanionColors.Emerald else CompanionColors.TextSecondary,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Column {
-                            Text(
-                                text = "Wi-Fi API for Claude Code",
-                                color = CompanionColors.TextPrimary,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                            Text(
-                                text = localApiUrl ?: "Port 8787 (/api/health, /api/summary.md)",
-                                color = if (localApiUrl != null) CompanionColors.Emerald else CompanionColors.TextSecondary,
-                                fontSize = 11.sp
-                            )
-                        }
-                    }
-                    Switch(
-                        checked = localApiUrl != null,
-                        onCheckedChange = { enabled ->
-                            if (enabled) {
-                                SomaLocalApiServer.start(context)
-                            } else {
-                                SomaLocalApiServer.stop()
-                            }
-                        }
-                    )
-                }
-            }
-        }
-
-        // 2. Voice & Agent Evolution Card
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(20.dp),
-            border = BorderStroke(1.dp, CompanionColors.CardBorder),
-            colors = CardDefaults.cardColors(containerColor = CompanionColors.CardBg)
-        ) {
-            Column(
-                modifier = Modifier.padding(18.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        imageVector = Icons.Rounded.AutoAwesome,
-                        contentDescription = null,
-                        tint = CompanionColors.Indigo,
-                        modifier = Modifier.size(20.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = "Soma Watch Evolution",
-                        color = CompanionColors.TextPrimary,
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-
-                Text(
-                    text = agentStatus,
-                    color = CompanionColors.Cyan,
-                    fontSize = 13.sp
-                )
-
-                OutlinedTextField(
-                    value = promptDraft,
-                    onValueChange = { promptDraft = it },
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(14.dp),
-                    label = { Text("Feature or metric idea") },
-                    placeholder = { Text("e.g. add a breathing timer before sleep") },
-                    maxLines = 4
-                )
-
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Button(
-                        onClick = {
-                            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                                putExtra(
-                                    RecognizerIntent.EXTRA_LANGUAGE_MODEL,
-                                    RecognizerIntent.LANGUAGE_MODEL_FREE_FORM
-                                )
-                                putExtra(RecognizerIntent.EXTRA_PROMPT, "Dictate a task for Soma Watch...")
-                            }
-                            runCatching { speechLauncher.launch(intent) }
-                        },
-                        shape = RoundedCornerShape(12.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = CompanionColors.SlateButton,
-                            contentColor = Color.White
-                        )
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Mic,
-                            contentDescription = "Voice",
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Voice")
-                    }
-
-                    Button(
-                        onClick = {
-                            val text = promptDraft
-                            scope.launch {
-                                val res = GitHubJulesClient.createJulesIssue(
-                                    context = context,
-                                    promptText = text,
-                                    source = "Phone"
-                                )
-                                if (res.isSuccess) promptDraft = ""
-                            }
-                        },
-                        enabled = !isBusy && promptDraft.isNotBlank(),
-                        modifier = Modifier.weight(1f),
-                        shape = RoundedCornerShape(12.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = CompanionColors.Indigo,
-                            contentColor = Color.White
-                        )
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.Send,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Create Issue")
-                    }
-                }
-            }
-        }
-
-        // 3. Cloud OTA Updater Card
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(20.dp),
-            border = BorderStroke(1.dp, CompanionColors.CardBorder),
-            colors = CardDefaults.cardColors(containerColor = CompanionColors.CardBg)
-        ) {
-            Column(
-                modifier = Modifier.padding(18.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        imageVector = Icons.Rounded.CloudDownload,
-                        contentDescription = null,
-                        tint = CompanionColors.Cyan,
-                        modifier = Modifier.size(20.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = "Cloud OTA Updater",
-                        color = CompanionColors.TextPrimary,
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-
-                Text(
-                    text = otaStatus,
-                    color = CompanionColors.Cyan,
-                    fontSize = 13.sp
-                )
-
-                if (isBusy) {
-                    if (otaProgress != null) {
-                        LinearProgressIndicator(
-                            progress = { otaProgress ?: 0f },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(6.dp)
-                                .clip(RoundedCornerShape(50)),
-                            color = CompanionColors.Cyan,
-                            trackColor = CompanionColors.SlateButton
-                        )
-                    } else {
-                        LinearProgressIndicator(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(6.dp)
-                                .clip(RoundedCornerShape(50)),
-                            color = CompanionColors.Cyan,
-                            trackColor = CompanionColors.SlateButton
-                        )
-                    }
-                }
-
-                Button(
-                    onClick = { scope.launch { GitHubOtaManager.checkLatestRelease(notifyWatchContext = context) } },
-                    enabled = !isBusy,
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(12.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = Color(0xFF0284C7),
-                        contentColor = Color.White
-                    )
-                ) {
-                    Text("Check Latest Cloud Build")
-                }
-
-                latestRelease?.let { release ->
-                    val isPhoneNewer = release.remoteVersionCode > BuildConfig.VERSION_CODE
-                    Text(
-                        text = "Release: ${release.name} (${release.tagName})",
-                        color = CompanionColors.Emerald,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
-
-                    if (release.wearApkUrl != null) {
-                        Button(
-                            onClick = {
-                                scope.launch {
-                                    GitHubOtaManager.pushWearOtaToWatch(
-                                        context = context,
-                                        wearApkUrl = release.wearApkUrl,
-                                        versionLabel = release.tagName
-                                    )
-                                }
-                            },
-                            enabled = !isBusy,
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(12.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = CompanionColors.Emerald,
-                                contentColor = Color.White
-                            )
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.SystemUpdate,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text("Push APK to Galaxy Watch 8 via BT")
-                        }
-                    }
-
-                    if (release.mobileApkUrl != null && isPhoneNewer) {
-                        Button(
-                            onClick = {
-                                scope.launch {
-                                    GitHubOtaManager.downloadAndInstallMobileOta(context, release.mobileApkUrl)
-                                }
-                            },
-                            enabled = !isBusy,
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(12.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = CompanionColors.Purple,
-                                contentColor = Color.White
-                            )
-                        ) {
-                            Text("Update Soma Watch on Phone")
-                        }
-                    } else if (!isPhoneNewer) {
+                    Column {
                         Text(
-                            text = "Phone app is up to date ✓",
+                            text = "${hrs}h ${mins}m",
+                            color = CompanionColors.TextPrimary,
+                            fontSize = 24.sp,
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                        Text(
+                            text = "Min ${latestNight.minHr ?: "--"} • Avg ${latestNight.avgHr ?: "--"} bpm • ${latestNight.source}",
                             color = CompanionColors.TextSecondary,
                             fontSize = 12.sp
                         )
                     }
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = patColor.copy(alpha = 0.14f),
+                        border = BorderStroke(1.dp, patColor.copy(alpha = 0.35f))
+                    ) {
+                        Text(
+                            text = latestNight.analysis.nadirPctOfNight?.let { "Nadir @ $it%" } ?: "Analyzed",
+                            color = patColor,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                        )
+                    }
+                }
+
+                val ep = latestNight.analysis.elevatedEpisodes.firstOrNull()
+                if (ep != null) {
+                    val sClock = clockFmt.format(Date(latestNight.startMs + ep.startOffsetMin * 60_000L))
+                    val eClock = clockFmt.format(Date(latestNight.startMs + ep.endOffsetMin * 60_000L))
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = SomaTierColors.Fair.copy(alpha = 0.12f),
+                        border = BorderStroke(1.dp, SomaTierColors.Fair.copy(alpha = 0.35f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.WarningAmber,
+                                contentDescription = null,
+                                tint = SomaTierColors.Fair,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Text(
+                                text = "Mid-night HR elevation $sClock–$eClock (+${ep.deltaAboveBaseline} bpm)",
+                                color = CompanionColors.TextPrimary,
+                                fontSize = 11.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
                 }
             }
         }
+    }
 
-        // 4. Watch Connection Card
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(20.dp),
-            border = BorderStroke(1.dp, CompanionColors.CardBorder),
-            colors = CardDefaults.cardColors(containerColor = CompanionColors.CardBg)
+    // 4. Compact Quick Actions Row
+    val hasUpdate = latestRelease != null && latestRelease.remoteVersionCode > BuildConfig.VERSION_CODE
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Button(
+            onClick = onSyncHealthConnect,
+            modifier = Modifier.weight(1f),
+            shape = RoundedCornerShape(14.dp),
+            colors = ButtonDefaults.buttonColors(
+                containerColor = CompanionColors.CardInner,
+                contentColor = CompanionColors.TextPrimary
+            ),
+            border = BorderStroke(1.dp, CompanionColors.CardBorder)
         ) {
-            Column(
-                modifier = Modifier.padding(18.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+            Icon(Icons.Rounded.Bedtime, contentDescription = null, tint = CompanionColors.Purple, modifier = Modifier.size(16.dp))
+            Spacer(modifier = Modifier.width(6.dp))
+            Text("Sync Sleep", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+        }
+        Button(
+            onClick = onOpenStudio,
+            modifier = Modifier.weight(1f),
+            shape = RoundedCornerShape(14.dp),
+            colors = ButtonDefaults.buttonColors(
+                containerColor = if (hasUpdate) CompanionColors.Emerald else CompanionColors.CardInner,
+                contentColor = if (hasUpdate) Color.Black else CompanionColors.TextPrimary
+            ),
+            border = if (hasUpdate) null else BorderStroke(1.dp, CompanionColors.CardBorder)
+        ) {
+            Icon(
+                Icons.Rounded.SystemUpdate,
+                contentDescription = null,
+                tint = if (hasUpdate) Color.Black else CompanionColors.Cyan,
+                modifier = Modifier.size(16.dp)
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+            Text(
+                if (hasUpdate) "Update Ready" else "Watch Studio",
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+        }
+    }
+}
+
+@Composable
+private fun SleepTabContent(
+    sleepNights: List<SleepNightDetail>,
+    dailyHrvTrend: List<DailyHrvPoint>,
+    hcStatus: String,
+    onSyncHealthConnect: () -> Unit,
+    onOpenHealthConnectSettings: () -> Unit
+) {
+    OvernightSleepDynamicsCard(nights = sleepNights)
+
+    Sleep30DayTrendCard(dailyHrv = dailyHrvTrend, nights = sleepNights)
+
+    // Sync & Watch Overnight Logger Status Card
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(22.dp),
+        border = BorderStroke(1.dp, CompanionColors.CardBorder),
+        colors = CardDefaults.cardColors(containerColor = CompanionColors.CardBg)
+    ) {
+        Column(
+            modifier = Modifier.padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Rounded.Bedtime, contentDescription = null, tint = CompanionColors.Purple, modifier = Modifier.size(19.dp))
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = "Sleep Data Sources",
+                    color = CompanionColors.TextPrimary,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+            Text(
+                text = hcStatus,
+                color = CompanionColors.TextSecondary,
+                fontSize = 12.sp,
+                lineHeight = 17.sp
+            )
+            Text(
+                text = "Soma Watch logs BioActive optical HR & RMSSD HRV every 15 min overnight (releasing continuous HR so Samsung Health sleep HRV also works).",
+                color = CompanionColors.TextMuted,
+                fontSize = 11.sp,
+                lineHeight = 16.sp
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Button(
+                    onClick = onSyncHealthConnect,
+                    modifier = Modifier.weight(1f),
+                    shape = RoundedCornerShape(13.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = CompanionColors.Purple,
+                        contentColor = Color.White
+                    )
+                ) {
+                    Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Sync Health Connect", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                }
+                Button(
+                    onClick = onOpenHealthConnectSettings,
+                    shape = RoundedCornerShape(13.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = CompanionColors.SlateButton,
+                        contentColor = Color.White
+                    )
+                ) {
+                    Icon(Icons.Rounded.Settings, contentDescription = "Health Connect Settings", modifier = Modifier.size(16.dp))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CardioTabContent(
+    lastBio: SyncedBiometricsSummary?,
+    recoveryAgg: RecoveryAggregate,
+    recentWorkouts: List<WorkoutRecord>,
+    maxHrInput: String,
+    onMaxHrChange: (String) -> Unit,
+    z2GoalInput: String,
+    onZ2GoalChange: (String) -> Unit,
+    vigGoalInput: String,
+    onVigGoalChange: (String) -> Unit,
+    noiseDbInput: String,
+    onNoiseDbChange: (String) -> Unit,
+    onSaveGoals: () -> Unit
+) {
+    var showGoals by remember { mutableStateOf(false) }
+
+    BlueprintHeroCard(summary = lastBio)
+
+    RecoveryKineticsCard(aggregate = recoveryAgg, initialExpanded = false)
+
+    WorkoutHistoryCard(workouts = recentWorkouts)
+
+    // Collapsible Goals & Zones Configuration
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(22.dp),
+        border = BorderStroke(1.dp, CompanionColors.CardBorder),
+        colors = CardDefaults.cardColors(containerColor = CompanionColors.CardBg)
+    ) {
+        Column(
+            modifier = Modifier.padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { showGoals = !showGoals },
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        imageVector = Icons.Rounded.Watch,
-                        contentDescription = null,
-                        tint = CompanionColors.Emerald,
-                        modifier = Modifier.size(20.dp)
-                    )
+                    Icon(Icons.Rounded.Tune, contentDescription = null, tint = CompanionColors.Cyan, modifier = Modifier.size(19.dp))
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        text = "Galaxy Watch 8 Connection",
+                        text = "Cardio Zones & Noise Goals",
                         color = CompanionColors.TextPrimary,
-                        fontSize = 16.sp,
+                        fontSize = 15.sp,
                         fontWeight = FontWeight.Bold
                     )
                 }
-
-                Text(
-                    text = connectedWatch,
-                    color = CompanionColors.Cyan,
-                    fontSize = 13.sp
+                Icon(
+                    imageVector = if (showGoals) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                    contentDescription = "Toggle goals",
+                    tint = CompanionColors.TextSecondary
                 )
-                Text(
-                    text = lastWatchMessage,
-                    color = CompanionColors.TextSecondary,
-                    fontSize = 12.sp
+            }
+
+            if (showGoals) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = maxHrInput,
+                        onValueChange = onMaxHrChange,
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(12.dp),
+                        label = { Text("Max HR", fontSize = 11.sp) },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true
+                    )
+                    OutlinedTextField(
+                        value = z2GoalInput,
+                        onValueChange = onZ2GoalChange,
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(12.dp),
+                        label = { Text("Z2 Goal", fontSize = 11.sp) },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true
+                    )
+                    OutlinedTextField(
+                        value = vigGoalInput,
+                        onValueChange = onVigGoalChange,
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(12.dp),
+                        label = { Text("HIIT", fontSize = 11.sp) },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true
+                    )
+                }
+
+                OutlinedTextField(
+                    value = noiseDbInput,
+                    onValueChange = onNoiseDbChange,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp),
+                    label = { Text("Noise Alert Limit (dB, e.g. 85)", fontSize = 12.sp) },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    singleLine = true
                 )
 
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Button(
-                        onClick = { scope.launch { refreshConnectedWatch(context) } },
-                        shape = RoundedCornerShape(12.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = CompanionColors.SlateButton,
-                            contentColor = Color.White
-                        )
-                    ) {
-                        Text("Refresh")
-                    }
-
-                    Button(
-                        onClick = { scope.launch { pingWatch(context) } },
-                        shape = RoundedCornerShape(12.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = Color(0xFF0F766E),
-                            contentColor = Color.White
-                        )
-                    ) {
-                        Text("Ping + Vibrate")
-                    }
+                Button(
+                    onClick = onSaveGoals,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(13.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = CompanionColors.Emerald,
+                        contentColor = Color.Black
+                    )
+                ) {
+                    Text("Save & Sync to Watch", fontWeight = FontWeight.Bold)
                 }
             }
         }
+    }
+}
 
-        // 5. Collapsible API Keys Card
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(20.dp),
-            border = BorderStroke(1.dp, CompanionColors.CardBorder),
-            colors = CardDefaults.cardColors(containerColor = CompanionColors.CardBg)
+@Composable
+private fun StudioTabContent(
+    connectedWatch: String,
+    lastWatchMessage: String,
+    watchLogs: List<WatchLogEntry>,
+    onRefreshWatch: () -> Unit,
+    onPingWatch: () -> Unit,
+    mapPackInfo: OfflineMapPackInfo?,
+    mapStyle: String,
+    onMapStyleChange: (String) -> Unit,
+    mapSyncStatus: String,
+    isSyncingMap: Boolean,
+    onDownloadMap: () -> Unit,
+    agentStatus: String,
+    promptDraft: String,
+    onPromptDraftChange: (String) -> Unit,
+    onVoicePrompt: () -> Unit,
+    onSendIssue: () -> Unit,
+    otaStatus: String,
+    otaProgress: Float?,
+    latestRelease: GitHubReleaseInfo?,
+    isBusy: Boolean,
+    onCheckOta: () -> Unit,
+    onPushWatchOta: (String, String) -> Unit,
+    onInstallPhoneOta: (String, String) -> Unit,
+    localApiUrl: String?,
+    onToggleLocalApi: (Boolean) -> Unit,
+    onShareExport: () -> Unit,
+    tokenInput: String,
+    onTokenChange: (String) -> Unit,
+    tokenSavedNotice: Boolean,
+    geminiKeyInput: String,
+    onGeminiKeyChange: (String) -> Unit,
+    geminiSavedNotice: Boolean,
+    showKeysSection: Boolean,
+    onToggleKeysSection: () -> Unit,
+    onSaveKeys: () -> Unit
+) {
+    var showWatchLogs by remember { mutableStateOf(false) }
+    val logFmt = remember { SimpleDateFormat("HH:mm:ss", Locale.US) }
+
+    // 1. Galaxy Watch 8 Link & Diagnostic Event Log
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(22.dp),
+        border = BorderStroke(1.dp, CompanionColors.CardBorder),
+        colors = CardDefaults.cardColors(containerColor = CompanionColors.CardBg)
+    ) {
+        Column(
+            modifier = Modifier.padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Column(
-                modifier = Modifier.padding(18.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { showKeysSection = !showKeysSection }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Rounded.Watch, contentDescription = null, tint = CompanionColors.Emerald, modifier = Modifier.size(19.dp))
+                Spacer(modifier = Modifier.width(8.dp))
+                Text("Galaxy Watch 8 Link", color = CompanionColors.TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+            }
+            Text(connectedWatch, color = CompanionColors.Cyan, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+            Text(lastWatchMessage, color = CompanionColors.TextSecondary, fontSize = 12.sp)
+
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(
+                    onClick = onRefreshWatch,
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = CompanionColors.SlateButton, contentColor = Color.White)
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Refresh", fontSize = 12.sp)
+                }
+                Button(
+                    onClick = onPingWatch,
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = CompanionColors.Emerald.copy(alpha = 0.2f), contentColor = CompanionColors.Emerald)
+                ) {
+                    Text("Ping + Vibrate", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
+
+            // Expandable Watch Auto-Cardio / Sleep Event Log
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = CompanionColors.CardInner,
+                border = BorderStroke(1.dp, CompanionColors.CardBorder),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { showWatchLogs = !showWatchLogs }
+            ) {
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Icon(Icons.Rounded.Terminal, contentDescription = null, tint = CompanionColors.Cyan, modifier = Modifier.size(15.dp))
+                            Text(
+                                text = "Watch Auto-Cardio Event Log (${watchLogs.size})",
+                                color = CompanionColors.TextPrimary,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
                         Icon(
-                            imageVector = if (tokenSavedNotice && geminiSavedNotice) Icons.Rounded.CheckCircle else Icons.Rounded.Key,
+                            imageVector = if (showWatchLogs) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
                             contentDescription = null,
-                            tint = if (tokenSavedNotice && geminiSavedNotice) CompanionColors.Emerald else CompanionColors.TextSecondary,
+                            tint = CompanionColors.TextSecondary,
                             modifier = Modifier.size(18.dp)
                         )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = if (tokenSavedNotice && geminiSavedNotice) "API Keys Configured" else "Configure API Keys",
-                            color = CompanionColors.TextPrimary,
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
                     }
-                    Icon(
-                        imageVector = if (showKeysSection) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
-                        contentDescription = null,
-                        tint = CompanionColors.TextSecondary
-                    )
-                }
-
-                if (showKeysSection) {
-                    OutlinedTextField(
-                        value = tokenInput,
-                        onValueChange = {
-                            tokenInput = it
-                            tokenSavedNotice = false
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(12.dp),
-                        label = { Text(if (tokenSavedNotice) "GitHub Token ✓" else "GitHub Token") },
-                        visualTransformation = PasswordVisualTransformation(),
-                        singleLine = true
-                    )
-
-                    OutlinedTextField(
-                        value = geminiKeyInput,
-                        onValueChange = {
-                            geminiKeyInput = it
-                            geminiSavedNotice = false
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(12.dp),
-                        label = { Text(if (geminiSavedNotice) "Gemini API Key ✓" else "Gemini API Key") },
-                        visualTransformation = PasswordVisualTransformation(),
-                        singleLine = true
-                    )
-
-                    Button(
-                        onClick = {
-                            GitHubJulesClient.saveToken(context, tokenInput)
-                            GeminiVoiceClient.saveApiKey(context, geminiKeyInput)
-                            tokenSavedNotice = tokenInput.isNotBlank()
-                            geminiSavedNotice = geminiKeyInput.isNotBlank()
-                            if (tokenSavedNotice && geminiSavedNotice) {
-                                showKeysSection = false
+                    if (showWatchLogs) {
+                        if (watchLogs.isEmpty()) {
+                            Text("No watch diagnostic events synced yet.", color = CompanionColors.TextMuted, fontSize = 11.sp)
+                        } else {
+                            watchLogs.take(12).forEach { entry ->
+                                Text(
+                                    text = "${logFmt.format(Date(entry.timestamp))} • ${entry.message}",
+                                    color = CompanionColors.TextSecondary,
+                                    fontSize = 11.sp
+                                )
                             }
-                            SomaMobileState.setJulesStatus("Keys saved locally!")
-                        },
-                        shape = RoundedCornerShape(12.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = CompanionColors.SlateButton,
-                            contentColor = Color.White
-                        )
-                    ) {
-                        Text("Save Keys")
+                        }
                     }
                 }
             }
         }
+    }
 
-        Spacer(modifier = Modifier.height(16.dp))
+    // 2. Offline Running Map Pack
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(22.dp),
+        border = BorderStroke(1.dp, CompanionColors.CardBorder),
+        colors = CardDefaults.cardColors(containerColor = CompanionColors.CardBg)
+    ) {
+        Column(
+            modifier = Modifier.padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Rounded.Map, contentDescription = null, tint = CompanionColors.Cyan, modifier = Modifier.size(19.dp))
+                Spacer(modifier = Modifier.width(8.dp))
+                Text("Offline Running Map", color = CompanionColors.TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+            }
+            Text(
+                text = mapPackInfo?.let {
+                    "Cached ${it.tileCount} tiles (${it.sizeBytes / 1024} KB) • ${if (it.style == "dark") "Dark OLED" else "Daylight OSM"}"
+                } ?: "Download 3.5 km radius tiles around you for phone-free GPS runs.",
+                color = CompanionColors.TextSecondary,
+                fontSize = 12.sp
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                StyleChoiceChip(
+                    label = "Daylight OSM",
+                    selected = mapStyle == "voyager",
+                    onClick = { onMapStyleChange("voyager") },
+                    modifier = Modifier.weight(1f)
+                )
+                StyleChoiceChip(
+                    label = "Dark OLED",
+                    selected = mapStyle == "dark",
+                    onClick = { onMapStyleChange("dark") },
+                    modifier = Modifier.weight(1f)
+                )
+            }
+            if (mapSyncStatus.isNotBlank()) {
+                Text(mapSyncStatus, color = CompanionColors.Cyan, fontSize = 12.sp)
+            }
+            Button(
+                onClick = onDownloadMap,
+                enabled = !isSyncingMap,
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(13.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = CompanionColors.Cyan, contentColor = Color.Black)
+            ) {
+                Text(if (isSyncingMap) "Syncing Map..." else "Download & Send Map to Watch", fontWeight = FontWeight.Bold)
+            }
+        }
+    }
+
+    // 3. Soma Watch Evolution (Voice / Text -> GitHub Issue)
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(22.dp),
+        border = BorderStroke(1.dp, CompanionColors.CardBorder),
+        colors = CardDefaults.cardColors(containerColor = CompanionColors.CardBg)
+    ) {
+        Column(
+            modifier = Modifier.padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = CompanionColors.Indigo, modifier = Modifier.size(19.dp))
+                Spacer(modifier = Modifier.width(8.dp))
+                Text("Soma Evolution (Voice → Issue)", color = CompanionColors.TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+            }
+            Text(agentStatus, color = CompanionColors.Cyan, fontSize = 12.sp)
+            OutlinedTextField(
+                value = promptDraft,
+                onValueChange = onPromptDraftChange,
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(13.dp),
+                placeholder = { Text("Describe a new feature or metric...", color = CompanionColors.TextMuted) },
+                minLines = 2
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(
+                    onClick = onVoicePrompt,
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = CompanionColors.SlateButton, contentColor = Color.White)
+                ) {
+                    Icon(Icons.Rounded.Mic, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Voice")
+                }
+                Button(
+                    onClick = onSendIssue,
+                    enabled = promptDraft.isNotBlank(),
+                    modifier = Modifier.weight(1f),
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = CompanionColors.Indigo, contentColor = Color.White)
+                ) {
+                    Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Create GitHub Issue", fontWeight = FontWeight.SemiBold)
+                }
+            }
+        }
+    }
+
+    // 4. Cloud OTA Updater
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(22.dp),
+        border = BorderStroke(1.dp, CompanionColors.CardBorder),
+        colors = CardDefaults.cardColors(containerColor = CompanionColors.CardBg)
+    ) {
+        Column(
+            modifier = Modifier.padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Rounded.CloudDownload, contentDescription = null, tint = CompanionColors.Cyan, modifier = Modifier.size(19.dp))
+                Spacer(modifier = Modifier.width(8.dp))
+                Text("Cloud OTA Updater", color = CompanionColors.TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+            }
+            Text(otaStatus, color = CompanionColors.TextSecondary, fontSize = 12.sp)
+            if (otaProgress != null) {
+                LinearProgressIndicator(
+                    progress = { otaProgress.coerceIn(0f, 1f) },
+                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(50)),
+                    color = CompanionColors.Cyan,
+                    trackColor = CompanionColors.CardInner
+                )
+            }
+            Button(
+                onClick = onCheckOta,
+                enabled = !isBusy,
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(13.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = CompanionColors.SlateButton, contentColor = Color.White)
+            ) {
+                Text("Check Cloud Release", fontWeight = FontWeight.SemiBold)
+            }
+            latestRelease?.let { rel ->
+                val isNewer = rel.remoteVersionCode > BuildConfig.VERSION_CODE
+                Text("Latest: ${rel.name} (${rel.tagName})", color = CompanionColors.Emerald, fontSize = 12.sp)
+                rel.wearApkUrl?.let { url ->
+                    Button(
+                        onClick = { onPushWatchOta(url, rel.tagName) },
+                        enabled = !isBusy,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(13.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = CompanionColors.Emerald, contentColor = Color.Black)
+                    ) {
+                        Text("Push APK to Galaxy Watch 8", fontWeight = FontWeight.Bold)
+                    }
+                }
+                if (isNewer && rel.mobileApkUrl != null) {
+                    Button(
+                        onClick = { onInstallPhoneOta(rel.mobileApkUrl, rel.tagName) },
+                        enabled = !isBusy,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(13.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = CompanionColors.Cyan, contentColor = Color.Black)
+                    ) {
+                        Text("Update Phone App (${rel.tagName})", fontWeight = FontWeight.Bold)
+                    }
+                } else {
+                    Text("Phone app is up to date ✓", color = CompanionColors.TextMuted, fontSize = 11.sp)
+                }
+            }
+        }
+    }
+
+    // 5. Claude Code Wi-Fi API & Export
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(22.dp),
+        border = BorderStroke(1.dp, CompanionColors.CardBorder),
+        colors = CardDefaults.cardColors(containerColor = CompanionColors.CardBg)
+    ) {
+        Column(
+            modifier = Modifier.padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Rounded.Hub, contentDescription = null, tint = CompanionColors.Cyan, modifier = Modifier.size(19.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Column {
+                        Text("Claude Code Wi-Fi API", color = CompanionColors.TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                        Text(localApiUrl ?: "Port 8787 (/api/health, /api/summary.md)", color = CompanionColors.TextSecondary, fontSize = 11.sp)
+                    }
+                }
+                Switch(checked = localApiUrl != null, onCheckedChange = onToggleLocalApi)
+            }
+            Button(
+                onClick = onShareExport,
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(12.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = CompanionColors.SlateButton, contentColor = Color.White)
+            ) {
+                Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Export Full Health JSON", fontSize = 13.sp)
+            }
+        }
+    }
+
+    // 6. Collapsible API Keys
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(22.dp),
+        border = BorderStroke(1.dp, CompanionColors.CardBorder),
+        colors = CardDefaults.cardColors(containerColor = CompanionColors.CardBg)
+    ) {
+        Column(
+            modifier = Modifier.padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onToggleKeysSection() },
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        imageVector = if (tokenSavedNotice && geminiSavedNotice) Icons.Rounded.CheckCircle else Icons.Rounded.Key,
+                        contentDescription = null,
+                        tint = if (tokenSavedNotice && geminiSavedNotice) CompanionColors.Emerald else CompanionColors.TextSecondary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = if (tokenSavedNotice && geminiSavedNotice) "API Keys Configured ✓" else "Configure API Keys",
+                        color = CompanionColors.TextPrimary,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+                Icon(
+                    imageVector = if (showKeysSection) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                    contentDescription = null,
+                    tint = CompanionColors.TextSecondary
+                )
+            }
+            if (showKeysSection) {
+                OutlinedTextField(
+                    value = tokenInput,
+                    onValueChange = onTokenChange,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp),
+                    label = { Text(if (tokenSavedNotice) "GitHub Token ✓" else "GitHub Token") },
+                    visualTransformation = PasswordVisualTransformation(),
+                    singleLine = true
+                )
+                OutlinedTextField(
+                    value = geminiKeyInput,
+                    onValueChange = onGeminiKeyChange,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp),
+                    label = { Text(if (geminiSavedNotice) "Gemini API Key ✓" else "Gemini API Key") },
+                    visualTransformation = PasswordVisualTransformation(),
+                    singleLine = true
+                )
+                Button(
+                    onClick = onSaveKeys,
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = CompanionColors.SlateButton, contentColor = Color.White)
+                ) {
+                    Text("Save Keys")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StyleChoiceChip(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = if (selected) CompanionColors.Cyan.copy(alpha = 0.16f) else CompanionColors.CardInner,
+        border = BorderStroke(1.dp, if (selected) CompanionColors.Cyan else CompanionColors.CardBorder),
+        modifier = modifier.clickable { onClick() }
+    ) {
+        Box(
+            modifier = Modifier.padding(vertical = 9.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = label,
+                color = if (selected) CompanionColors.Cyan else CompanionColors.TextSecondary,
+                fontSize = 12.sp,
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+            )
+        }
     }
 }
 
@@ -1283,16 +1547,5 @@ private suspend fun pingWatch(context: Context) {
         SomaMobileState.recordWatchMessage("Ping sent to ${nodes.first().displayName}")
     } catch (e: Exception) {
         SomaMobileState.recordWatchMessage("Ping error: ${e.localizedMessage}")
-    }
-}
-
-private fun formatMinSec(totalSec: Int): String {
-    if (totalSec <= 0) return "0m"
-    val m = totalSec / 60
-    val s = totalSec % 60
-    return when {
-        m == 0 -> "${s}s"
-        s == 0 -> "${m}m"
-        else -> "${m}m ${s}s"
     }
 }

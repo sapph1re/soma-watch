@@ -64,6 +64,22 @@ object SomaTierColors {
         }
     }
 
+    fun hrvLabel(hrvMs: Int?, isSleep: Boolean = true): String = when {
+        hrvMs == null || hrvMs <= 0 -> "--"
+        isSleep -> when {
+            hrvMs >= 75 -> "Athletic Top"
+            hrvMs >= 50 -> "Good"
+            hrvMs >= 30 -> "Fair"
+            else -> "Low"
+        }
+        else -> when {
+            hrvMs >= 55 -> "Athletic Top"
+            hrvMs >= 35 -> "Good"
+            hrvMs >= 20 -> "Fair"
+            else -> "Low"
+        }
+    }
+
     fun forTierName(tier: String): Color = when (tier) {
         "top" -> Top
         "good" -> Good

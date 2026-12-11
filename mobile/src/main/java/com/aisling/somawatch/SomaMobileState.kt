@@ -46,6 +46,15 @@ object SomaMobileState {
     private val _recoveryAggregate = MutableStateFlow(RecoveryAggregate())
     val recoveryAggregate: StateFlow<RecoveryAggregate> = _recoveryAggregate
 
+    private val _recentWorkouts = MutableStateFlow<List<WorkoutRecord>>(emptyList())
+    val recentWorkouts: StateFlow<List<WorkoutRecord>> = _recentWorkouts
+
+    private val _dailyHrvTrend = MutableStateFlow<List<DailyHrvPoint>>(emptyList())
+    val dailyHrvTrend: StateFlow<List<DailyHrvPoint>> = _dailyHrvTrend
+
+    private val _watchEventLogs = MutableStateFlow<List<WatchLogEntry>>(emptyList())
+    val watchEventLogs: StateFlow<List<WatchLogEntry>> = _watchEventLogs
+
     private val _healthConnectStatus = MutableStateFlow("Health Connect ready (Sleep + HRV from Samsung Health)")
     val healthConnectStatus: StateFlow<String> = _healthConnectStatus
 
@@ -66,6 +75,27 @@ object SomaMobileState {
 
     fun setRecoveryAggregate(agg: RecoveryAggregate) {
         _recoveryAggregate.value = agg
+    }
+
+    fun setRecentWorkouts(workouts: List<WorkoutRecord>) {
+        _recentWorkouts.value = workouts
+    }
+
+    fun setDailyHrvTrend(points: List<DailyHrvPoint>) {
+        _dailyHrvTrend.value = points
+    }
+
+    fun setWatchEventLogs(logs: List<WatchLogEntry>) {
+        _watchEventLogs.value = logs
+    }
+
+    fun refreshFromDb(db: SomaHealthDb) {
+        _healthDbStats.value = db.loadStats()
+        _sleepNights.value = db.loadRecentSleepNights(14)
+        _recoveryAggregate.value = db.loadRecoveryAggregate()
+        _recentWorkouts.value = db.loadRecentWorkouts(30)
+        _dailyHrvTrend.value = db.loadDailyHrvTrend(30)
+        _watchEventLogs.value = db.loadRecentWatchLogs(30)
     }
 
     fun setHealthConnectStatus(status: String) {

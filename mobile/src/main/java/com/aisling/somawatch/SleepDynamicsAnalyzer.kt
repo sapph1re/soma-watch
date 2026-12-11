@@ -16,9 +16,18 @@ data class SleepHrvPoint(
     val hrvMs: Int
 )
 
+data class ElevatedHrEpisode(
+    val startOffsetMin: Int,
+    val endOffsetMin: Int,
+    val durationMin: Int,
+    val avgHr: Int,
+    val deltaAboveBaseline: Int
+)
+
 data class SleepDynamicsAnalysis(
     val nadirHr: Int? = null,
     val nadirPctOfNight: Int? = null,
+    val baselineHr: Int? = null,
     val hrStartAvg: Int? = null,
     val hrDipPct: Int? = null,
     val hrPatternLabel: String = "Insufficient HR data",
@@ -28,6 +37,7 @@ data class SleepDynamicsAnalysis(
     val hrvSlopeDeltaMs: Int? = null,
     val hrvCleanAvgMs: Int? = null,
     val artifactSpikeCount: Int = 0,
+    val elevatedEpisodes: List<ElevatedHrEpisode> = emptyList(),
     val insights: List<String> = emptyList()
 )
 
@@ -44,7 +54,34 @@ data class SleepNightDetail(
     val awakeMin: Int,
     val hrSeries: List<SleepHrPoint> = emptyList(),
     val hrvSeries: List<SleepHrvPoint> = emptyList(),
-    val analysis: SleepDynamicsAnalysis = SleepDynamicsAnalysis()
+    val analysis: SleepDynamicsAnalysis = SleepDynamicsAnalysis(),
+    val source: String = "Health Connect"
+)
+
+data class WorkoutRecord(
+    val timestamp: Long,
+    val durationSec: Int,
+    val avgHr: Int,
+    val peakHr: Int,
+    val hrvMs: Int?,
+    val hrr1: Int?,
+    val hrr2: Int?,
+    val z2Sec: Int,
+    val z3Sec: Int,
+    val vigSec: Int
+)
+
+data class DailyHrvPoint(
+    val dayIso: String,
+    val avgHrvMs: Int,
+    val minHrvMs: Int,
+    val maxHrvMs: Int,
+    val sampleCount: Int
+)
+
+data class WatchLogEntry(
+    val timestamp: Long,
+    val message: String
 )
 
 data class RecoveryBoutRecord(
@@ -90,20 +127,81 @@ object SleepDynamicsAnalyzer {
 
         var nadirHr: Int? = null
         var nadirPct: Int? = null
+        var baselineHr: Int? = null
         var hrStartAvg: Int? = null
         var hrDipPct: Int? = null
         var hrPatternLabel = "No overnight HR curve"
         var hrPatternTier = "neutral"
+        val elevatedEpisodes = mutableListOf<ElevatedHrEpisode>()
 
         if (hrSeries.size >= 4) {
-            val minPt = hrSeries.minBy { it.hr }
+            val sortedSeries = hrSeries.sortedBy { it.offsetMin }
+            val minPt = sortedSeries.minBy { it.hr }
             nadirHr = minPt.hr
             nadirPct = ((minPt.offsetMin.toDouble() / safeDur.toDouble()) * 100.0).roundToInt().coerceIn(0, 100)
 
-            val earlyPts = hrSeries.filter { it.offsetMin <= 45 }.ifEmpty { hrSeries.take(3) }
+            // Robust resting sleep baseline = 25th percentile of overnight HR
+            val sortedHrs = sortedSeries.map { it.hr }.sorted()
+            val p25Idx = ((sortedHrs.size - 1) * 0.25).roundToInt().coerceIn(0, sortedHrs.lastIndex)
+            val p25Baseline = sortedHrs[p25Idx]
+            baselineHr = p25Baseline
+
+            val earlyPts = sortedSeries.filter { it.offsetMin <= 45 }.ifEmpty { sortedSeries.take(3) }
             hrStartAvg = earlyPts.map { it.hr }.average().roundToInt()
             if (hrStartAvg > 0) {
                 hrDipPct = (((hrStartAvg - nadirHr).toDouble() / hrStartAvg.toDouble()) * 100.0).roundToInt()
+            }
+
+            // Detect sustained mid-night HR elevation episodes (>= 30 min where HR >= baseline + 8 bpm)
+            val thresholdHr = p25Baseline + 8
+            var runStartIdx = -1
+            var gapCount = 0
+
+            fun flushEpisode(startIdx: Int, endIdx: Int) {
+                if (startIdx < 0 || endIdx <= startIdx) return
+                val slice = sortedSeries.subList(startIdx, endIdx + 1)
+                val highPts = slice.filter { it.hr >= thresholdHr }
+                if (highPts.size < 2) return
+                val startMin = highPts.first().offsetMin
+                val endMin = highPts.last().offsetMin
+                // Estimate window width including sampling bin (15m for watch logger, 5m for HC)
+                val avgStep = if (sortedSeries.size >= 2) {
+                    ((sortedSeries.last().offsetMin - sortedSeries.first().offsetMin) / (sortedSeries.size - 1)).coerceIn(5, 20)
+                } else 10
+                val durMin = (endMin - startMin) + avgStep
+                if (durMin >= 30) {
+                    val avg = highPts.map { it.hr }.average().roundToInt()
+                    val delta = avg - p25Baseline
+                    if (delta >= 7) {
+                        elevatedEpisodes.add(
+                            ElevatedHrEpisode(
+                                startOffsetMin = startMin,
+                                endOffsetMin = (endMin + avgStep).coerceAtMost(safeDur),
+                                durationMin = durMin,
+                                avgHr = avg,
+                                deltaAboveBaseline = delta
+                            )
+                        )
+                    }
+                }
+            }
+
+            for (i in sortedSeries.indices) {
+                val p = sortedSeries[i]
+                if (p.hr >= thresholdHr) {
+                    if (runStartIdx < 0) runStartIdx = i
+                    gapCount = 0
+                } else if (runStartIdx >= 0) {
+                    gapCount++
+                    if (gapCount >= 2) {
+                        flushEpisode(runStartIdx, i - gapCount)
+                        runStartIdx = -1
+                        gapCount = 0
+                    }
+                }
+            }
+            if (runStartIdx >= 0) {
+                flushEpisode(runStartIdx, sortedSeries.lastIndex - gapCount)
             }
 
             when {
@@ -127,6 +225,19 @@ object SleepDynamicsAnalyzer {
                     hrPatternTier = "poor"
                     insights.add("HR stayed elevated until $nadirPct% of sleep — high evening sympathetic load")
                 }
+            }
+
+            elevatedEpisodes.forEach { ep ->
+                val sh = ep.startOffsetMin / 60
+                val sm = ep.startOffsetMin % 60
+                val eh = ep.endOffsetMin / 60
+                val em = ep.endOffsetMin % 60
+                val dh = ep.durationMin / 60
+                val dm = ep.durationMin % 60
+                val durTxt = if (dh > 0) "${dh}h${dm}m" else "${dm}m"
+                insights.add(
+                    "Sustained HR elevation +${sh}h%02d–+${eh}h%02d ($durTxt): avg ${ep.avgHr} vs ${p25Baseline} bpm baseline (+${ep.deltaAboveBaseline} bpm)".format(sm, em)
+                )
             }
 
             if (hrDipPct != null && hrDipPct < 8) {
@@ -165,6 +276,7 @@ object SleepDynamicsAnalyzer {
         return SleepDynamicsAnalysis(
             nadirHr = nadirHr,
             nadirPctOfNight = nadirPct,
+            baselineHr = baselineHr,
             hrStartAvg = hrStartAvg,
             hrDipPct = hrDipPct,
             hrPatternLabel = hrPatternLabel,
@@ -174,6 +286,7 @@ object SleepDynamicsAnalyzer {
             hrvSlopeDeltaMs = hrvDelta,
             hrvCleanAvgMs = hrvCleanAvg,
             artifactSpikeCount = artifactCount,
+            elevatedEpisodes = elevatedEpisodes,
             insights = insights
         )
     }
@@ -246,6 +359,7 @@ object SleepDynamicsAnalyzer {
     fun analysisToJson(a: SleepDynamicsAnalysis): String = JSONObject().apply {
         put("nadir_hr", a.nadirHr ?: JSONObject.NULL)
         put("nadir_pct", a.nadirPctOfNight ?: JSONObject.NULL)
+        put("baseline_hr", a.baselineHr ?: JSONObject.NULL)
         put("hr_start_avg", a.hrStartAvg ?: JSONObject.NULL)
         put("hr_dip_pct", a.hrDipPct ?: JSONObject.NULL)
         put("hr_pattern", a.hrPatternLabel)
@@ -255,6 +369,19 @@ object SleepDynamicsAnalyzer {
         put("hrv_delta", a.hrvSlopeDeltaMs ?: JSONObject.NULL)
         put("hrv_clean_avg", a.hrvCleanAvgMs ?: JSONObject.NULL)
         put("artifacts", a.artifactSpikeCount)
+        val epArr = JSONArray()
+        a.elevatedEpisodes.forEach { ep ->
+            epArr.put(
+                JSONObject().apply {
+                    put("start_min", ep.startOffsetMin)
+                    put("end_min", ep.endOffsetMin)
+                    put("dur_min", ep.durationMin)
+                    put("avg_hr", ep.avgHr)
+                    put("delta", ep.deltaAboveBaseline)
+                }
+            )
+        }
+        put("elevated_episodes", epArr)
         put("insights", JSONArray(a.insights))
     }.toString()
 
@@ -270,9 +397,27 @@ object SleepDynamicsAnalyzer {
                     }
                 }
             }
+            val epArr = o.optJSONArray("elevated_episodes")
+            val eps = buildList {
+                if (epArr != null) {
+                    for (i in 0 until epArr.length()) {
+                        val eo = epArr.optJSONObject(i) ?: continue
+                        add(
+                            ElevatedHrEpisode(
+                                startOffsetMin = eo.optInt("start_min", 0),
+                                endOffsetMin = eo.optInt("end_min", 0),
+                                durationMin = eo.optInt("dur_min", 0),
+                                avgHr = eo.optInt("avg_hr", 0),
+                                deltaAboveBaseline = eo.optInt("delta", 0)
+                            )
+                        )
+                    }
+                }
+            }
             SleepDynamicsAnalysis(
                 nadirHr = if (o.isNull("nadir_hr")) null else o.optInt("nadir_hr"),
                 nadirPctOfNight = if (o.isNull("nadir_pct")) null else o.optInt("nadir_pct"),
+                baselineHr = if (o.isNull("baseline_hr")) null else o.optInt("baseline_hr"),
                 hrStartAvg = if (o.isNull("hr_start_avg")) null else o.optInt("hr_start_avg"),
                 hrDipPct = if (o.isNull("hr_dip_pct")) null else o.optInt("hr_dip_pct"),
                 hrPatternLabel = o.optString("hr_pattern", "Insufficient HR data"),
@@ -282,6 +427,7 @@ object SleepDynamicsAnalyzer {
                 hrvSlopeDeltaMs = if (o.isNull("hrv_delta")) null else o.optInt("hrv_delta"),
                 hrvCleanAvgMs = if (o.isNull("hrv_clean_avg")) null else o.optInt("hrv_clean_avg"),
                 artifactSpikeCount = o.optInt("artifacts", 0),
+                elevatedEpisodes = eps,
                 insights = ins
             )
         }.getOrDefault(SleepDynamicsAnalysis())

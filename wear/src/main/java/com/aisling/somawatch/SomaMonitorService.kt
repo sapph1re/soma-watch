@@ -92,6 +92,7 @@ class SomaMonitorService : Service() {
         isRunning = true
         if (hasHealth) {
             SomaBiometricsEngine.startPassiveMonitoring(applicationContext)
+            OvernightSleepLogger.startIfNeeded(applicationContext)
         }
         SomaNoiseMonitor.init(applicationContext)
         if (hasMic) {

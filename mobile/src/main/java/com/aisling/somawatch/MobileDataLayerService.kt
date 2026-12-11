@@ -30,6 +30,24 @@ class MobileDataLayerService : WearableListenerService() {
             "/soma/debug_hr_raw" -> {
                 Log.i(TAG, "WATCH_HR_RAW_PACKET: [$payload]")
             }
+            "/soma/sleep_samples_batch" -> {
+                runCatching {
+                    val db = SomaHealthDb.get(this)
+                    val count = db.insertWatchSleepSamplesBatch(payload)
+                    if (count > 0) {
+                        db.writeExportFile(this)
+                        SomaMobileState.refreshFromDb(db)
+                        SomaMobileState.recordWatchMessage("Overnight Watch Sleep/HRV synced ($count windows)")
+                    }
+                }
+            }
+            "/soma/watch_event_log" -> {
+                runCatching {
+                    val db = SomaHealthDb.get(this)
+                    db.insertWatchEventLog(payload)
+                    SomaMobileState.setWatchEventLogs(db.loadRecentWatchLogs(30))
+                }
+            }
             "/soma/voice_audio_bytes" -> {
                 val rawBytes = messageEvent.data
                 val nodeId = messageEvent.sourceNodeId
@@ -86,8 +104,7 @@ class MobileDataLayerService : WearableListenerService() {
                     val db = SomaHealthDb.get(this)
                     db.insertWorkout(summary, z3)
                     db.writeExportFile(this)
-                    SomaMobileState.setHealthDbStats(db.loadStats())
-                    SomaMobileState.setRecoveryAggregate(db.loadRecoveryAggregate())
+                    SomaMobileState.refreshFromDb(db)
                     SomaMobileState.setLastBioSummary(summary)
                     SomaMobileState.recordWatchMessage(
                         "Workout: ${summary.durationSec / 60}m • Avg ${summary.avgHr} BPM • Load ${summary.weeklyCardioLoadMin}/${summary.weeklyCardioLoadGoal} eq (Z2-3 ${summary.weeklyAerobicMin}m)"

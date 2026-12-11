@@ -1,6 +1,7 @@
 package com.aisling.somawatch
 
 import android.content.Context
+import android.content.Intent
 import android.util.Log
 import androidx.health.connect.client.HealthConnectClient
 import androidx.health.connect.client.permission.HealthPermission
@@ -31,6 +32,12 @@ object HealthConnectManager {
 
     fun isAvailable(context: Context): Boolean {
         return HealthConnectClient.getSdkStatus(context) == HealthConnectClient.SDK_AVAILABLE
+    }
+
+    fun createHealthConnectSettingsIntent(): Intent {
+        return Intent(HealthConnectClient.ACTION_HEALTH_CONNECT_SETTINGS).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
     }
 
     suspend fun hasAllPermissions(context: Context): Boolean = withContext(Dispatchers.IO) {
@@ -174,7 +181,16 @@ object HealthConnectManager {
             // Refresh export JSON file automatically for ADB/Claude Code pulling
             db.writeExportFile(context)
 
-            val msg = "Health Connect: ${sleepRecords.size} sleep nights, ${hrvRecords.size} HRV samples (30d)"
+            val watchNights = db.loadRecentSleepNights(14).size
+            val msg = if (sleepRecords.isEmpty()) {
+                if (watchNights > 0) {
+                    "HC: 0 sessions (enable Samsung Health → Health Connect) • $watchNights Soma Watch night(s) loaded"
+                } else {
+                    "0 sleep nights in Health Connect — open Samsung Health → Settings → Health Connect → Allow all. Soma Watch also logs overnight HR/HRV automatically tonight."
+                }
+            } else {
+                "Synced ${sleepRecords.size} HC sleep nights, ${hrvRecords.size} HC HRV samples (+ Soma Watch overnight curves)"
+            }
             Log.i(TAG, msg)
             Result.success(msg)
         } catch (e: Exception) {

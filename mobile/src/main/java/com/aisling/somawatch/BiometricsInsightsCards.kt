@@ -20,9 +20,13 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoGraph
+import androidx.compose.material.icons.automirrored.rounded.DirectionsRun
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.NightsStay
+import androidx.compose.material.icons.rounded.Timeline
+import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
@@ -38,24 +42,230 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-private val CardSurface = Color(0xFF0F1624)
-private val CardInner = Color(0xFF131B2B)
-private val CardStroke = Color(0xFF1F2B40)
+private val CardSurface = Color(0xFF0C121E)
+private val CardInner = Color(0xFF111A2B)
+private val CardStroke = Color(0xFF1C273D)
 private val InkPrimary = Color(0xFFF8FAFC)
 private val InkSecondary = Color(0xFF94A3B8)
+private val InkMuted = Color(0xFF64748B)
+private val DeepSleepColor = Color(0xFF6366F1)
+private val RemSleepColor = Color(0xFFA855F7)
+private val LightSleepColor = Color(0xFF38BDF8)
+private val AwakeColor = Color(0xFFF43F5E)
+
+@Composable
+fun BlueprintHeroCard(
+    summary: SyncedBiometricsSummary?,
+    onClick: (() -> Unit)? = null
+) {
+    val loadMin = summary?.weeklyCardioLoadMin ?: 0
+    val loadGoal = (summary?.weeklyCardioLoadGoal ?: 150).coerceAtLeast(1)
+    val loadPct = (loadMin.toFloat() / loadGoal.toFloat()).coerceIn(0f, 1f)
+    val pctInt = ((loadMin * 100) / loadGoal).coerceAtMost(999)
+
+    val aeroMin = summary?.weeklyAerobicMin ?: 0
+    val aeroGoal = (summary?.weeklyZ2Goal ?: 150).coerceAtLeast(1)
+    val hiitMin = summary?.weeklyVigMin ?: 0
+    val hiitGoal = (summary?.weeklyVigGoal ?: 75).coerceAtLeast(1)
+
+    val ringColor = when {
+        pctInt >= 100 -> SomaTierColors.Top
+        pctInt >= 70 -> SomaTierColors.Good
+        pctInt >= 35 -> SomaTierColors.Fair
+        else -> Color(0xFF38BDF8)
+    }
+
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(if (onClick != null) Modifier.clickable { onClick() } else Modifier),
+        shape = RoundedCornerShape(24.dp),
+        border = BorderStroke(1.dp, CardStroke),
+        colors = CardDefaults.cardColors(containerColor = CardSurface)
+    ) {
+        Column(
+            modifier = Modifier.padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        imageVector = Icons.Rounded.Favorite,
+                        contentDescription = null,
+                        tint = ringColor,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "7-DAY BLUEPRINT LOAD",
+                        color = InkSecondary,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 1.sp
+                    )
+                }
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = ringColor.copy(alpha = 0.14f),
+                    border = BorderStroke(1.dp, ringColor.copy(alpha = 0.35f))
+                ) {
+                    Text(
+                        text = "$pctInt% of goal",
+                        color = ringColor,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(18.dp)
+            ) {
+                // Hero circular progress ring (matches Watch Complication Ring!)
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier.size(116.dp)
+                ) {
+                    Canvas(modifier = Modifier.size(116.dp)) {
+                        val stroke = 11.dp.toPx()
+                        val pad = stroke / 2f
+                        val arcSize = Size(size.width - stroke, size.height - stroke)
+                        drawArc(
+                            color = Color(0xFF192438),
+                            startAngle = -90f,
+                            sweepAngle = 360f,
+                            useCenter = false,
+                            topLeft = Offset(pad, pad),
+                            size = arcSize,
+                            style = Stroke(width = stroke, cap = StrokeCap.Round)
+                        )
+                        if (loadPct > 0f) {
+                            drawArc(
+                                brush = Brush.sweepGradient(
+                                    listOf(Color(0xFF38BDF8), Color(0xFF10B981), Color(0xFF38BDF8))
+                                ),
+                                startAngle = -90f,
+                                sweepAngle = (loadPct * 360f).coerceAtLeast(8f),
+                                useCenter = false,
+                                topLeft = Offset(pad, pad),
+                                size = arcSize,
+                                style = Stroke(width = stroke, cap = StrokeCap.Round)
+                            )
+                        }
+                    }
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(
+                            text = "$loadMin",
+                            color = InkPrimary,
+                            fontSize = 30.sp,
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                        Text(
+                            text = "/ $loadGoal eq",
+                            color = InkSecondary,
+                            fontSize = 11.sp
+                        )
+                    }
+                }
+
+                // Dual Zone Breakdown Bars
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    ZoneProgressRow(
+                        label = "Aerobic (Z2–3)",
+                        current = "${aeroMin}m",
+                        target = "${aeroGoal}m",
+                        fraction = (aeroMin.toFloat() / aeroGoal.toFloat()).coerceIn(0f, 1f),
+                        color = SomaTierColors.Good
+                    )
+                    ZoneProgressRow(
+                        label = "Vigorous (Z4–5)",
+                        current = "${hiitMin}m",
+                        target = "${hiitGoal}m",
+                        fraction = (hiitMin.toFloat() / hiitGoal.toFloat()).coerceIn(0f, 1f),
+                        color = SomaTierColors.Poor
+                    )
+                    val lastText = if (summary != null && summary.durationSec > 0) {
+                        "Last: ${summary.durationSec / 60}m • Avg ${summary.avgHr} / Peak ${summary.peakHr}"
+                    } else {
+                        "Rolling 7d • Z2–3 (1×) + Z4–5 (2×)"
+                    }
+                    Text(
+                        text = lastText,
+                        color = InkMuted,
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ZoneProgressRow(
+    label: String,
+    current: String,
+    target: String,
+    fraction: Float,
+    color: Color
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(text = label, color = InkSecondary, fontSize = 12.sp)
+            Text(
+                text = "$current / $target",
+                color = InkPrimary,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(6.dp)
+                .clip(RoundedCornerShape(50))
+                .background(Color(0xFF1A2538))
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth(fraction.coerceAtLeast(if (fraction > 0f) 0.04f else 0f))
+                    .height(6.dp)
+                    .clip(RoundedCornerShape(50))
+                    .background(color)
+            )
+        }
+    }
+}
 
 @Composable
 fun RecoveryKineticsCard(
@@ -70,7 +280,7 @@ fun RecoveryKineticsCard(
 
     Card(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(20.dp),
+        shape = RoundedCornerShape(22.dp),
         border = BorderStroke(1.dp, CardStroke),
         colors = CardDefaults.cardColors(containerColor = CardSurface)
     ) {
@@ -91,13 +301,13 @@ fun RecoveryKineticsCard(
                         imageVector = Icons.Rounded.AutoGraph,
                         contentDescription = null,
                         tint = tauColor,
-                        modifier = Modifier.size(20.dp)
+                        modifier = Modifier.size(19.dp)
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
                         text = "Recovery Kinetics (τ & eHRR)",
                         color = InkPrimary,
-                        fontSize = 16.sp,
+                        fontSize = 15.sp,
                         fontWeight = FontWeight.Bold
                     )
                 }
@@ -108,7 +318,6 @@ fun RecoveryKineticsCard(
                 )
             }
 
-            // Color-coded 7d Aggregated KPI Row
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 TierKpiTile(
                     title = "7d Avg τ",
@@ -133,7 +342,6 @@ fun RecoveryKineticsCard(
                 )
             }
 
-            // Compact trend graph always visible when >=2 bouts, expands to full bout history on tap
             if (aggregate.recentBouts.size >= 2) {
                 val chrono = aggregate.recentBouts.take(20).reversed()
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -142,7 +350,7 @@ fun RecoveryKineticsCard(
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Text(
-                            text = "eHRR-60 & τ Trend (${chrono.size} bouts)",
+                            text = "eHRR-60 Trajectory (${chrono.size} bouts)",
                             color = InkSecondary,
                             fontSize = 11.sp
                         )
@@ -155,10 +363,10 @@ fun RecoveryKineticsCard(
                     Canvas(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(68.dp)
-                            .clip(RoundedCornerShape(12.dp))
+                            .height(72.dp)
+                            .clip(RoundedCornerShape(14.dp))
                             .background(CardInner)
-                            .padding(horizontal = 10.dp, vertical = 10.dp)
+                            .padding(horizontal = 12.dp, vertical = 12.dp)
                     ) {
                         val w = size.width
                         val h = size.height
@@ -169,15 +377,31 @@ fun RecoveryKineticsCard(
                         val stepX = w / (vals.size - 1).coerceAtLeast(1)
 
                         val linePath = Path()
+                        val fillPath = Path()
                         vals.forEachIndexed { i, v ->
                             val x = i * stepX
                             val y = h - ((v - minV) / range) * h
-                            if (i == 0) linePath.moveTo(x, y) else linePath.lineTo(x, y)
+                            if (i == 0) {
+                                linePath.moveTo(x, y)
+                                fillPath.moveTo(x, h)
+                                fillPath.lineTo(x, y)
+                            } else {
+                                linePath.lineTo(x, y)
+                                fillPath.lineTo(x, y)
+                            }
+                            if (i == vals.lastIndex) {
+                                fillPath.lineTo(x, h)
+                                fillPath.close()
+                            }
                         }
                         drawPath(
+                            path = fillPath,
+                            brush = Brush.verticalGradient(listOf(SomaTierColors.Top.copy(alpha = 0.20f), Color.Transparent))
+                        )
+                        drawPath(
                             path = linePath,
-                            color = SomaTierColors.Top.copy(alpha = 0.85f),
-                            style = Stroke(width = 2.5.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                            color = SomaTierColors.Top.copy(alpha = 0.9f),
+                            style = Stroke(width = 2.4.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
                         )
                         vals.forEachIndexed { i, v ->
                             val x = i * stepX
@@ -192,7 +416,7 @@ fun RecoveryKineticsCard(
                 }
             } else {
                 Text(
-                    text = "Continuous recovery bouts from your watch (τ & eHRR-60) aggregate here automatically.",
+                    text = "Continuous recovery bouts (τ & eHRR-60) and 7s-averaged cooldowns from your watch aggregate here.",
                     color = InkSecondary,
                     fontSize = 12.sp
                 )
@@ -202,7 +426,7 @@ fun RecoveryKineticsCard(
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     aggregate.recentBouts.take(10).forEach { b ->
                         Surface(
-                            shape = RoundedCornerShape(10.dp),
+                            shape = RoundedCornerShape(12.dp),
                             color = CardInner,
                             border = BorderStroke(1.dp, CardStroke),
                             modifier = Modifier.fillMaxWidth()
@@ -210,7 +434,7 @@ fun RecoveryKineticsCard(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                    .padding(horizontal = 12.dp, vertical = 9.dp),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
@@ -260,45 +484,69 @@ fun OvernightSleepDynamicsCard(
 
     Card(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(20.dp),
+        shape = RoundedCornerShape(22.dp),
         border = BorderStroke(1.dp, CardStroke),
         colors = CardDefaults.cardColors(containerColor = CardSurface)
     ) {
         Column(
             modifier = Modifier.padding(18.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(
-                    imageVector = Icons.Rounded.NightsStay,
-                    contentDescription = null,
-                    tint = Color(0xFFA855F7),
-                    modifier = Modifier.size(20.dp)
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(
-                    text = "Overnight Sleep Dynamics (HR & HRV)",
-                    color = InkPrimary,
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.Bold
-                )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        imageVector = Icons.Rounded.NightsStay,
+                        contentDescription = null,
+                        tint = RemSleepColor,
+                        modifier = Modifier.size(19.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "Overnight Sleep Dynamics",
+                        color = InkPrimary,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                if (nights.isNotEmpty()) {
+                    val safe = selectedIdx.coerceIn(0, nights.take(7).lastIndex)
+                    val src = nights.take(7)[safe].source
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = RemSleepColor.copy(alpha = 0.14f),
+                        border = BorderStroke(1.dp, RemSleepColor.copy(alpha = 0.35f))
+                    ) {
+                        Text(
+                            text = src,
+                            color = RemSleepColor,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                        )
+                    }
+                }
             }
 
             if (nights.isEmpty()) {
                 Text(
-                    text = "Tap \"Sync Sleep / HRV\" below to pull full overnight HR & HRV curves from Health Connect and analyze recovery dynamics.",
+                    text = "No overnight curves synced yet. Tap \"Sync Health Connect\" below (ensure Samsung Health → Health Connect is allowed), or wear Galaxy Watch 8 tonight for Soma's built-in 15-min BioActive HR & HRV logger.",
                     color = InkSecondary,
-                    fontSize = 12.sp
+                    fontSize = 12.sp,
+                    lineHeight = 17.sp
                 )
                 return@Column
             }
 
-            // Night Selector Pills (last 7 nights)
             val displayNights = nights.take(7)
             val safeIdx = selectedIdx.coerceIn(0, displayNights.lastIndex)
             val night = displayNights[safeIdx]
             val analysis = night.analysis
 
+            // Night Selector Pills
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -318,24 +566,27 @@ fun OvernightSleepDynamicsCard(
                             color = if (isSel) SomaTierColors.Top else InkSecondary,
                             fontSize = 12.sp,
                             fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium,
-                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp)
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
                         )
                     }
                 }
             }
 
-            // Summary KPI Row for selected night
+            // KPI Row
             val hrs = night.durationMin / 60
             val mins = night.durationMin % 60
             val cleanHrv = analysis.hrvCleanAvgMs ?: night.avgHrvMs
             val hrvTierColor = SomaTierColors.forHrv(cleanHrv, isSleep = true)
             val patternColor = SomaTierColors.forTierName(analysis.hrPatternTier)
+            val startClock = clockFmt.format(Date(night.startMs))
+            val midClock = clockFmt.format(Date(night.startMs + (night.durationMin / 2L) * 60_000L))
+            val endClock = clockFmt.format(Date(night.endMs))
 
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 TierKpiTile(
                     title = "Sleep",
                     value = "${hrs}h ${mins}m",
-                    subtitle = "${clockFmt.format(Date(night.startMs))}–${clockFmt.format(Date(night.endMs))}",
+                    subtitle = "$startClock–$endClock",
                     color = InkPrimary,
                     modifier = Modifier.weight(1f)
                 )
@@ -355,28 +606,96 @@ fun OvernightSleepDynamicsCard(
                 )
             }
 
-            // 1. Overnight HR Dynamics Curve
+            // Sleep Stages Bar (when Health Connect stages are present)
+            val stageSum = night.deepMin + night.remMin + night.lightMin + night.awakeMin
+            if (stageSum > 0) {
+                SleepStagesBar(
+                    deepMin = night.deepMin,
+                    remMin = night.remMin,
+                    lightMin = night.lightMin,
+                    awakeMin = night.awakeMin
+                )
+            }
+
+            // 1. Overnight HR Curve + Mid-Night Elevated Episode Highlights
             if (night.hrSeries.size >= 2) {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text("Overnight Heart Rate", color = InkPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                        Text(analysis.hrPatternLabel, color = patternColor, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                        Text(
+                            text = analysis.hrPatternLabel,
+                            color = patternColor,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                     OvernightHrGraph(
                         points = night.hrSeries,
                         durationMin = night.durationMin,
+                        baselineHr = analysis.baselineHr,
+                        elevatedEpisodes = analysis.elevatedEpisodes,
                         accentColor = patternColor
                     )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(startClock, color = InkMuted, fontSize = 10.sp)
+                        Text(midClock, color = InkMuted, fontSize = 10.sp)
+                        Text(endClock, color = InkMuted, fontSize = 10.sp)
+                    }
                 }
             }
 
-            // 2. Overnight HRV Dynamics Curve
+            // Mid-Night Sustained HR Elevation Alerts (with actual wall-clock times!)
+            if (analysis.elevatedEpisodes.isNotEmpty()) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    analysis.elevatedEpisodes.forEach { ep ->
+                        val epStartClock = clockFmt.format(Date(night.startMs + ep.startOffsetMin * 60_000L))
+                        val epEndClock = clockFmt.format(Date(night.startMs + ep.endOffsetMin * 60_000L))
+                        val dh = ep.durationMin / 60
+                        val dm = ep.durationMin % 60
+                        val durStr = if (dh > 0) "${dh}h ${dm}m" else "${dm}m"
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = SomaTierColors.Fair.copy(alpha = 0.12f),
+                            border = BorderStroke(1.dp, SomaTierColors.Fair.copy(alpha = 0.40f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.WarningAmber,
+                                    contentDescription = null,
+                                    tint = SomaTierColors.Fair,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = "Elevated HR $epStartClock–$epEndClock ($durStr): avg ${ep.avgHr} bpm (+${ep.deltaAboveBaseline} vs ${analysis.baselineHr ?: "--"} baseline)",
+                                    color = InkPrimary,
+                                    fontSize = 12.sp,
+                                    lineHeight = 16.sp,
+                                    fontWeight = FontWeight.Medium
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 2. Overnight HRV Curve
             val cleanHrvPts = night.hrvSeries.filter { it.hrvMs in 5..220 }
             if (cleanHrvPts.size >= 2) {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween
@@ -397,31 +716,40 @@ fun OvernightSleepDynamicsCard(
                         points = cleanHrvPts,
                         durationMin = night.durationMin
                     )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(startClock, color = InkMuted, fontSize = 10.sp)
+                        Text(midClock, color = InkMuted, fontSize = 10.sp)
+                        Text(endClock, color = InkMuted, fontSize = 10.sp)
+                    }
                 }
             }
 
             // 3. Automated Sleep Dynamics Insights
             if (analysis.insights.isNotEmpty()) {
                 Surface(
-                    shape = RoundedCornerShape(12.dp),
+                    shape = RoundedCornerShape(14.dp),
                     color = CardInner,
                     border = BorderStroke(1.dp, CardStroke),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(
                         modifier = Modifier.padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(5.dp)
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Text(
                             text = "Dynamics Insights",
                             color = SomaTierColors.Top,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 0.5.sp
                         )
                         analysis.insights.forEach { line ->
                             Row(
                                 verticalAlignment = Alignment.Top,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                horizontalArrangement = Arrangement.spacedBy(7.dp)
                             ) {
                                 Box(
                                     modifier = Modifier
@@ -430,7 +758,305 @@ fun OvernightSleepDynamicsCard(
                                         .clip(CircleShape)
                                         .background(SomaTierColors.Top)
                                 )
-                                Text(text = line, color = InkSecondary, fontSize = 12.sp)
+                                Text(text = line, color = InkSecondary, fontSize = 12.sp, lineHeight = 16.sp)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SleepStagesBar(
+    deepMin: Int,
+    remMin: Int,
+    lightMin: Int,
+    awakeMin: Int
+) {
+    val total = (deepMin + remMin + lightMin + awakeMin).coerceAtLeast(1).toFloat()
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(8.dp)
+                .clip(RoundedCornerShape(50)),
+            horizontalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            if (deepMin > 0) Box(modifier = Modifier.weight(deepMin / total).height(8.dp).background(DeepSleepColor))
+            if (remMin > 0) Box(modifier = Modifier.weight(remMin / total).height(8.dp).background(RemSleepColor))
+            if (lightMin > 0) Box(modifier = Modifier.weight(lightMin / total).height(8.dp).background(LightSleepColor))
+            if (awakeMin > 0) Box(modifier = Modifier.weight(awakeMin / total).height(8.dp).background(AwakeColor))
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            StageLegendDot("Deep ${deepMin}m", DeepSleepColor)
+            StageLegendDot("REM ${remMin}m", RemSleepColor)
+            StageLegendDot("Light ${lightMin}m", LightSleepColor)
+            StageLegendDot("Awake ${awakeMin}m", AwakeColor)
+        }
+    }
+}
+
+@Composable
+private fun StageLegendDot(label: String, color: Color) {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(color))
+        Text(text = label, color = InkSecondary, fontSize = 10.sp)
+    }
+}
+
+@Composable
+fun Sleep30DayTrendCard(
+    dailyHrv: List<DailyHrvPoint>,
+    nights: List<SleepNightDetail>
+) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(22.dp),
+        border = BorderStroke(1.dp, CardStroke),
+        colors = CardDefaults.cardColors(containerColor = CardSurface)
+    ) {
+        Column(
+            modifier = Modifier.padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    imageVector = Icons.Rounded.Timeline,
+                    contentDescription = null,
+                    tint = SomaTierColors.Top,
+                    modifier = Modifier.size(19.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = "Longitudinal Trends (30d)",
+                    color = InkPrimary,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+
+            if (dailyHrv.size < 2 && nights.size < 2) {
+                Text(
+                    text = "Trends populate automatically after 2+ nights of sleep HRV and resting HR tracking.",
+                    color = InkSecondary,
+                    fontSize = 12.sp
+                )
+                return@Column
+            }
+
+            if (dailyHrv.size >= 2) {
+                val avgAll = dailyHrv.map { it.avgHrvMs }.average().toInt()
+                val hrvColor = SomaTierColors.forHrv(avgAll, isSleep = true)
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text("Daily HRV Baseline (${dailyHrv.size}d)", color = InkSecondary, fontSize = 12.sp)
+                        Text("Avg ${avgAll}ms", color = hrvColor, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    }
+                    SimpleTrendSparkline(
+                        values = dailyHrv.map { it.avgHrvMs.toFloat() },
+                        lineColor = hrvColor,
+                        pointColor = { SomaTierColors.forHrv(it.toInt(), isSleep = true) }
+                    )
+                }
+            }
+
+            val chronoNights = nights.filter { it.minHr != null }.reversed()
+            if (chronoNights.size >= 2) {
+                val avgMinHr = chronoNights.mapNotNull { it.minHr }.average().toInt()
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text("Nightly Min HR (${chronoNights.size} nights)", color = InkSecondary, fontSize = 12.sp)
+                        Text("Avg $avgMinHr bpm", color = SomaTierColors.Top, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    }
+                    SimpleTrendSparkline(
+                        values = chronoNights.mapNotNull { it.minHr?.toFloat() },
+                        lineColor = SomaTierColors.Top,
+                        pointColor = { SomaTierColors.Top }
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SimpleTrendSparkline(
+    values: List<Float>,
+    lineColor: Color,
+    pointColor: (Float) -> Color
+) {
+    Canvas(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(64.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(CardInner)
+            .padding(horizontal = 12.dp, vertical = 10.dp)
+    ) {
+        val w = size.width
+        val h = size.height
+        val minV = (values.minOrNull() ?: 30f) - 4f
+        val maxV = ((values.maxOrNull() ?: 80f) + 4f).coerceAtLeast(minV + 10f)
+        val range = (maxV - minV).coerceAtLeast(1f)
+        val stepX = w / (values.size - 1).coerceAtLeast(1)
+
+        val line = Path()
+        val fill = Path()
+        values.forEachIndexed { i, v ->
+            val x = i * stepX
+            val y = h - ((v - minV) / range) * h
+            if (i == 0) {
+                line.moveTo(x, y)
+                fill.moveTo(x, h)
+                fill.lineTo(x, y)
+            } else {
+                line.lineTo(x, y)
+                fill.lineTo(x, y)
+            }
+            if (i == values.lastIndex) {
+                fill.lineTo(x, h)
+                fill.close()
+            }
+        }
+        drawPath(
+            path = fill,
+            brush = Brush.verticalGradient(listOf(lineColor.copy(alpha = 0.22f), Color.Transparent))
+        )
+        drawPath(
+            path = line,
+            color = lineColor,
+            style = Stroke(width = 2.2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+        )
+        values.forEachIndexed { i, v ->
+            val x = i * stepX
+            val y = h - ((v - minV) / range) * h
+            drawCircle(color = pointColor(v), radius = 3.dp.toPx(), center = Offset(x, y))
+        }
+    }
+}
+
+@Composable
+fun WorkoutHistoryCard(
+    workouts: List<WorkoutRecord>
+) {
+    val fmt = remember { SimpleDateFormat("MMM dd • HH:mm", Locale.US) }
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(22.dp),
+        border = BorderStroke(1.dp, CardStroke),
+        colors = CardDefaults.cardColors(containerColor = CardSurface)
+    ) {
+        Column(
+            modifier = Modifier.padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.DirectionsRun,
+                        contentDescription = null,
+                        tint = SomaTierColors.Good,
+                        modifier = Modifier.size(19.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "Recent Sessions",
+                        color = InkPrimary,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                Text(
+                    text = "${workouts.size} logged",
+                    color = InkMuted,
+                    fontSize = 11.sp
+                )
+            }
+
+            if (workouts.isEmpty()) {
+                Text(
+                    text = "Recorded and Auto-Cardio sessions from Galaxy Watch 8 appear here automatically.",
+                    color = InkSecondary,
+                    fontSize = 12.sp
+                )
+                return@Column
+            }
+
+            workouts.take(8).forEach { w ->
+                val durMin = (w.durationSec / 60).coerceAtLeast(1)
+                val loadEq = MobileBiometricsStore.computeCardioLoadMinutes(
+                    w.z2Sec.toLong(),
+                    w.z3Sec.toLong(),
+                    w.vigSec.toLong()
+                )
+                val aeroMin = (w.z2Sec + w.z3Sec) / 60
+                val hiitMin = w.vigSec / 60
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = CardInner,
+                    border = BorderStroke(1.dp, CardStroke),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 13.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = fmt.format(Date(w.timestamp)),
+                                color = InkSecondary,
+                                fontSize = 11.sp
+                            )
+                            Text(
+                                text = "${durMin}m • Avg ${w.avgHr} / Peak ${w.peakHr} bpm",
+                                color = InkPrimary,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = "Z2–3 ${aeroMin}m • HIIT ${hiitMin}m",
+                                color = InkMuted,
+                                fontSize = 11.sp
+                            )
+                        }
+                        Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Surface(
+                                shape = RoundedCornerShape(50),
+                                color = SomaTierColors.Good.copy(alpha = 0.14f)
+                            ) {
+                                Text(
+                                    text = "+${loadEq} eq",
+                                    color = SomaTierColors.Good,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                )
+                            }
+                            if (w.hrr1 != null && w.hrr1 > 0) {
+                                Text(
+                                    text = "HRR1 -${w.hrr1}",
+                                    color = SomaTierColors.forHrr60(w.hrr1),
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
                             }
                         }
                     }
@@ -444,6 +1070,8 @@ fun OvernightSleepDynamicsCard(
 private fun OvernightHrGraph(
     points: List<SleepHrPoint>,
     durationMin: Int,
+    baselineHr: Int?,
+    elevatedEpisodes: List<ElevatedHrEpisode>,
     accentColor: Color
 ) {
     val safeDur = durationMin.coerceAtLeast(1).toFloat()
@@ -451,8 +1079,8 @@ private fun OvernightHrGraph(
     Canvas(
         modifier = Modifier
             .fillMaxWidth()
-            .height(78.dp)
-            .clip(RoundedCornerShape(12.dp))
+            .height(92.dp)
+            .clip(RoundedCornerShape(14.dp))
             .background(CardInner)
             .padding(horizontal = 10.dp, vertical = 10.dp)
     ) {
@@ -461,6 +1089,37 @@ private fun OvernightHrGraph(
         val minVal = ((points.minOfOrNull { it.minHr } ?: 45) - 4).toFloat()
         val maxVal = ((points.maxOfOrNull { it.maxHr } ?: 80) + 4).toFloat()
         val range = (maxVal - minVal).coerceAtLeast(10f)
+
+        // Highlight sustained mid-night HR elevation zones in warm amber!
+        elevatedEpisodes.forEach { ep ->
+            val x1 = (ep.startOffsetMin / safeDur).coerceIn(0f, 1f) * w
+            val x2 = (ep.endOffsetMin / safeDur).coerceIn(0f, 1f) * w
+            if (x2 > x1) {
+                drawRect(
+                    color = SomaTierColors.Fair.copy(alpha = 0.18f),
+                    topLeft = Offset(x1, 0f),
+                    size = Size(x2 - x1, h)
+                )
+                drawLine(
+                    color = SomaTierColors.Fair.copy(alpha = 0.65f),
+                    start = Offset(x1, 0f),
+                    end = Offset(x2, 0f),
+                    strokeWidth = 2.dp.toPx()
+                )
+            }
+        }
+
+        // Draw subtle dashed sleep baseline HR line
+        if (baselineHr != null && baselineHr.toFloat() in minVal..maxVal) {
+            val yBase = h - ((baselineHr - minVal) / range) * h
+            drawLine(
+                color = Color(0xFF475569),
+                start = Offset(0f, yBase),
+                end = Offset(w, yBase),
+                strokeWidth = 1.dp.toPx(),
+                pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 6f), 0f)
+            )
+        }
 
         val linePath = Path()
         val fillPath = Path()
@@ -482,19 +1141,20 @@ private fun OvernightHrGraph(
         }
         drawPath(
             path = fillPath,
-            brush = Brush.verticalGradient(listOf(accentColor.copy(alpha = 0.25f), Color.Transparent))
+            brush = Brush.verticalGradient(listOf(accentColor.copy(alpha = 0.24f), Color.Transparent))
         )
         drawPath(
             path = linePath,
             color = accentColor,
-            style = Stroke(width = 2.2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+            style = Stroke(width = 2.3.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
         )
+
         // Highlight Nadir point
         minPt?.let { np ->
             val nx = (np.offsetMin / safeDur).coerceIn(0f, 1f) * w
             val ny = h - ((np.hr - minVal) / range) * h
             drawCircle(color = Color.White, radius = 4.5.dp.toPx(), center = Offset(nx, ny))
-            drawCircle(color = accentColor, radius = 3.dp.toPx(), center = Offset(nx, ny))
+            drawCircle(color = accentColor, radius = 2.8.dp.toPx(), center = Offset(nx, ny))
         }
     }
 }
@@ -508,8 +1168,8 @@ private fun OvernightHrvGraph(
     Canvas(
         modifier = Modifier
             .fillMaxWidth()
-            .height(78.dp)
-            .clip(RoundedCornerShape(12.dp))
+            .height(84.dp)
+            .clip(RoundedCornerShape(14.dp))
             .background(CardInner)
             .padding(horizontal = 10.dp, vertical = 10.dp)
     ) {
@@ -519,18 +1179,17 @@ private fun OvernightHrvGraph(
         val maxVal = (((points.maxOfOrNull { it.hrvMs } ?: 100) + 10).toFloat()).coerceAtLeast(minVal + 20f)
         val range = (maxVal - minVal).coerceAtLeast(10f)
 
-        // Draw subtle horizontal 50ms reference line
         if (50f in minVal..maxVal) {
             val y50 = h - ((50f - minVal) / range) * h
             drawLine(
                 color = Color(0xFF334155),
                 start = Offset(0f, y50),
                 end = Offset(w, y50),
-                strokeWidth = 1f
+                strokeWidth = 1.dp.toPx(),
+                pathEffect = PathEffect.dashPathEffect(floatArrayOf(6f, 6f), 0f)
             )
         }
 
-        // Connect adjacent points within 75 min (handles Samsung Watch's ~60-min sleep HRV windows cleanly)
         for (i in 1 until points.size) {
             val prev = points[i - 1]
             val cur = points[i]
@@ -540,10 +1199,10 @@ private fun OvernightHrvGraph(
                 val x2 = (cur.offsetMin / safeDur).coerceIn(0f, 1f) * w
                 val y2 = h - ((cur.hrvMs - minVal) / range) * h
                 drawLine(
-                    color = SomaTierColors.forHrv(cur.hrvMs, isSleep = true).copy(alpha = 0.85f),
+                    color = SomaTierColors.forHrv(cur.hrvMs, isSleep = true).copy(alpha = 0.9f),
                     start = Offset(x1, y1),
                     end = Offset(x2, y2),
-                    strokeWidth = 2.2.dp.toPx(),
+                    strokeWidth = 2.3.dp.toPx(),
                     cap = StrokeCap.Round
                 )
             }
@@ -553,7 +1212,7 @@ private fun OvernightHrvGraph(
             val y = h - ((p.hrvMs - minVal) / range) * h
             drawCircle(
                 color = SomaTierColors.forHrv(p.hrvMs, isSleep = true),
-                radius = 3.dp.toPx(),
+                radius = 3.2.dp.toPx(),
                 center = Offset(x, y)
             )
         }
@@ -561,7 +1220,7 @@ private fun OvernightHrvGraph(
 }
 
 @Composable
-private fun TierKpiTile(
+fun TierKpiTile(
     title: String,
     value: String,
     subtitle: String,
@@ -569,18 +1228,18 @@ private fun TierKpiTile(
     modifier: Modifier = Modifier
 ) {
     Surface(
-        shape = RoundedCornerShape(12.dp),
+        shape = RoundedCornerShape(14.dp),
         color = CardInner,
         border = BorderStroke(1.dp, CardStroke),
         modifier = modifier
     ) {
         Column(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+            modifier = Modifier.padding(horizontal = 11.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(2.dp)
         ) {
-            Text(text = title, color = InkSecondary, fontSize = 11.sp, maxLines = 1)
-            Text(text = value, color = color, fontSize = 16.sp, fontWeight = FontWeight.Bold, maxLines = 1)
-            Text(text = subtitle, color = InkSecondary, fontSize = 10.sp, maxLines = 1)
+            Text(text = title, color = InkSecondary, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(text = value, color = color, fontSize = 17.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+            Text(text = subtitle, color = InkMuted, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 }
