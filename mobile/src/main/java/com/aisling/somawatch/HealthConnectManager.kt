@@ -23,16 +23,21 @@ import kotlin.math.roundToInt
 object HealthConnectManager {
     private const val TAG = "SomaHealthConnect"
 
+    val PERM_READ_SLEEP = HealthPermission.getReadPermission(SleepSessionRecord::class)
+    val PERM_READ_HR = HealthPermission.getReadPermission(HeartRateRecord::class)
+    val PERM_READ_HRV = HealthPermission.getReadPermission(HeartRateVariabilityRmssdRecord::class)
+    val PERM_READ_RHR = HealthPermission.getReadPermission(RestingHeartRateRecord::class)
+
     val REQUIRED_PERMISSIONS = setOf(
-        HealthPermission.getReadPermission(SleepSessionRecord::class),
-        HealthPermission.getReadPermission(HeartRateRecord::class),
-        HealthPermission.getReadPermission(HeartRateVariabilityRmssdRecord::class),
-        HealthPermission.getReadPermission(RestingHeartRateRecord::class)
+        PERM_READ_SLEEP,
+        PERM_READ_HR,
+        PERM_READ_HRV,
+        PERM_READ_RHR
     )
 
-    fun isAvailable(context: Context): Boolean {
-        return HealthConnectClient.getSdkStatus(context) == HealthConnectClient.SDK_AVAILABLE
-    }
+    fun sdkStatus(context: Context): Int = HealthConnectClient.getSdkStatus(context)
+
+    fun isAvailable(context: Context): Boolean = sdkStatus(context) == HealthConnectClient.SDK_AVAILABLE
 
     fun createHealthConnectSettingsIntent(): Intent {
         return Intent(HealthConnectClient.ACTION_HEALTH_CONNECT_SETTINGS).apply {
@@ -40,41 +45,77 @@ object HealthConnectManager {
         }
     }
 
-    suspend fun hasAllPermissions(context: Context): Boolean = withContext(Dispatchers.IO) {
-        if (!isAvailable(context)) return@withContext false
-        runCatching {
+    suspend fun getGrantedPermissions(context: Context): Set<String> = withContext(Dispatchers.IO) {
+        if (!isAvailable(context)) return@withContext emptySet()
+        try {
             val client = HealthConnectClient.getOrCreate(context)
-            val granted = client.permissionController.getGrantedPermissions()
-            granted.containsAll(REQUIRED_PERMISSIONS)
-        }.getOrDefault(false)
+            client.permissionController.getGrantedPermissions()
+        } catch (e: Exception) {
+            Log.e(TAG, "getGrantedPermissions failed", e)
+            emptySet()
+        }
+    }
+
+    suspend fun hasReadablePermissions(context: Context): Boolean {
+        val granted = getGrantedPermissions(context)
+        return PERM_READ_SLEEP in granted || PERM_READ_HR in granted
     }
 
     suspend fun syncLast30Days(context: Context): Result<String> = withContext(Dispatchers.IO) {
-        if (!isAvailable(context)) {
-            return@withContext Result.failure(IllegalStateException("Health Connect is not installed on this phone"))
+        val ts = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date())
+        val status = sdkStatus(context)
+        if (status != HealthConnectClient.SDK_AVAILABLE) {
+            val reason = when (status) {
+                HealthConnectClient.SDK_UNAVAILABLE_PROVIDER_UPDATE_REQUIRED ->
+                    "[$ts] Health Connect needs an update in Google Play"
+                else ->
+                    "[$ts] Health Connect SDK unavailable (code $status)"
+            }
+            return@withContext Result.failure(IllegalStateException(reason))
         }
 
         try {
             val client = HealthConnectClient.getOrCreate(context)
             val granted = client.permissionController.getGrantedPermissions()
-            if (granted.none { it in REQUIRED_PERMISSIONS }) {
-                return@withContext Result.failure(IllegalStateException("Health Connect permissions required"))
+
+            val hasSleep = PERM_READ_SLEEP in granted
+            val hasHr = PERM_READ_HR in granted
+            val hasHrv = PERM_READ_HRV in granted
+            val permBadge = "Perms[Sleep:${if (hasSleep) "✓" else "✗"} HR:${if (hasHr) "✓" else "✗"} HRV:${if (hasHrv) "✓" else "✗"}]"
+
+            if (!hasSleep && !hasHr && !hasHrv) {
+                return@withContext Result.failure(
+                    IllegalStateException("[$ts] $permBadge — tap gear icon → App permissions → Soma Watch → Allow all")
+                )
             }
 
             val now = Instant.now()
-            val start30d = now.minus(30, ChronoUnit.DAYS)
+            val start29d = now.minus(29, ChronoUnit.DAYS)
             val db = SomaHealthDb.get(context)
             val dayFmt = SimpleDateFormat("yyyy-MM-dd", Locale.US)
+            val errors = mutableListOf<String>()
 
-            // 1. Read HRV RMSSD records for last 30 days & aggregate by day
-            val hrvRecords = runCatching {
-                client.readRecords(
-                    ReadRecordsRequest(
-                        recordType = HeartRateVariabilityRmssdRecord::class,
-                        timeRangeFilter = TimeRangeFilter.between(start30d, now)
-                    )
-                ).records
-            }.getOrDefault(emptyList())
+            // 1. Read HRV RMSSD records (paginated, only if permitted)
+            val hrvRecords = mutableListOf<HeartRateVariabilityRmssdRecord>()
+            if (hasHrv) {
+                try {
+                    var token: String? = null
+                    do {
+                        val resp = client.readRecords(
+                            ReadRecordsRequest(
+                                recordType = HeartRateVariabilityRmssdRecord::class,
+                                timeRangeFilter = TimeRangeFilter.between(start29d, now),
+                                pageToken = token
+                            )
+                        )
+                        hrvRecords.addAll(resp.records)
+                        token = resp.pageToken
+                    } while (token != null && hrvRecords.size < 5000)
+                } catch (e: Exception) {
+                    Log.e(TAG, "HRV read failed", e)
+                    errors.add("HRV: ${e.javaClass.simpleName}: ${e.localizedMessage}")
+                }
+            }
 
             val hrvByDay = hrvRecords.groupBy { dayFmt.format(Date.from(it.time)) }
             hrvByDay.forEach { (day, list) ->
@@ -90,16 +131,29 @@ object HealthConnectManager {
                 }
             }
 
-            // 2. Read Sleep Sessions for last 30 days and correlate with Sleep HR & Sleep HRV
-            val sleepRecords = runCatching {
-                client.readRecords(
-                    ReadRecordsRequest(
-                        recordType = SleepSessionRecord::class,
-                        timeRangeFilter = TimeRangeFilter.between(start30d, now)
-                    )
-                ).records
-            }.getOrDefault(emptyList())
+            // 2. Read Sleep Sessions (paginated, only if permitted)
+            val sleepRecords = mutableListOf<SleepSessionRecord>()
+            if (hasSleep) {
+                try {
+                    var token: String? = null
+                    do {
+                        val resp = client.readRecords(
+                            ReadRecordsRequest(
+                                recordType = SleepSessionRecord::class,
+                                timeRangeFilter = TimeRangeFilter.between(start29d, now),
+                                pageToken = token
+                            )
+                        )
+                        sleepRecords.addAll(resp.records)
+                        token = resp.pageToken
+                    } while (token != null && sleepRecords.size < 200)
+                } catch (e: Exception) {
+                    Log.e(TAG, "Sleep read failed", e)
+                    errors.add("Sleep: ${e.javaClass.simpleName}: ${e.localizedMessage}")
+                }
+            }
 
+            var totalSleepHrSamples = 0
             for (session in sleepRecords) {
                 val startMs = session.startTime.toEpochMilli()
                 val endMs = session.endTime.toEpochMilli()
@@ -120,16 +174,30 @@ object HealthConnectManager {
                 }
 
                 // Query timestamped Heart Rate samples inside this sleep window & bucket into 5-min curve
-                val rawHrSamples = runCatching {
-                    client.readRecords(
-                        ReadRecordsRequest(
-                            recordType = HeartRateRecord::class,
-                            timeRangeFilter = TimeRangeFilter.between(session.startTime, session.endTime)
-                        )
-                    ).records.flatMap { it.samples }
-                        .filter { it.beatsPerMinute in 30L..200L }
-                        .sortedBy { it.time }
-                }.getOrDefault(emptyList())
+                val rawHrSamples = if (hasHr) {
+                    try {
+                        val samples = mutableListOf<HeartRateRecord.Sample>()
+                        var token: String? = null
+                        do {
+                            val resp = client.readRecords(
+                                ReadRecordsRequest(
+                                    recordType = HeartRateRecord::class,
+                                    timeRangeFilter = TimeRangeFilter.between(session.startTime, session.endTime),
+                                    pageToken = token
+                                )
+                            )
+                            resp.records.forEach { rec -> samples.addAll(rec.samples) }
+                            token = resp.pageToken
+                        } while (token != null && samples.size < 10_000)
+                        samples.filter { it.beatsPerMinute in 30L..200L }.sortedBy { it.time }
+                    } catch (e: Exception) {
+                        Log.e(TAG, "Sleep HR read failed", e)
+                        emptyList()
+                    }
+                } else {
+                    emptyList()
+                }
+                totalSleepHrSamples += rawHrSamples.size
 
                 val hrBuckets = rawHrSamples.groupBy { s ->
                     val offsetMin = ((s.time.toEpochMilli() - startMs) / 60_000L).toInt().coerceAtLeast(0)
@@ -178,24 +246,41 @@ object HealthConnectManager {
                 )
             }
 
-            // Refresh export JSON file automatically for ADB/Claude Code pulling
+            // Diagnostic check when 0 sleep sessions came back: check if ANY HR exists in HC (last 3 days)
+            var recentHrDiag = ""
+            if (sleepRecords.isEmpty() && hasHr) {
+                try {
+                    val hr3d = client.readRecords(
+                        ReadRecordsRequest(
+                            recordType = HeartRateRecord::class,
+                            timeRangeFilter = TimeRangeFilter.between(now.minus(3, ChronoUnit.DAYS), now)
+                        )
+                    ).records
+                    val totalPts = hr3d.sumOf { it.samples.size }
+                    recentHrDiag = " • 3d HC HR pts: $totalPts"
+                } catch (e: Exception) {
+                    errors.add("HR3d: ${e.javaClass.simpleName}")
+                }
+            }
+
             db.writeExportFile(context)
 
             val watchNights = db.loadRecentSleepNights(14).size
+            val errSuffix = if (errors.isNotEmpty()) " | Err: ${errors.joinToString("; ")}" else ""
             val msg = if (sleepRecords.isEmpty()) {
                 if (watchNights > 0) {
-                    "HC: 0 sessions (enable Samsung Health → Health Connect) • $watchNights Soma Watch night(s) loaded"
+                    "[$ts] $permBadge • HC Sleep: 0$recentHrDiag • $watchNights Soma Watch night(s) loaded$errSuffix"
                 } else {
-                    "0 sleep nights in Health Connect — open Samsung Health → Settings → Health Connect → Allow all. Soma Watch also logs overnight HR/HRV automatically tonight."
+                    "[$ts] $permBadge • HC Sleep: 0$recentHrDiag. In Health Connect check BOTH Samsung Health (Write) & Soma Watch (Read).$errSuffix"
                 }
             } else {
-                "Synced ${sleepRecords.size} HC sleep nights, ${hrvRecords.size} HC HRV samples (+ Soma Watch overnight curves)"
+                "[$ts] Synced ${sleepRecords.size} nights ($totalSleepHrSamples HR pts, ${hrvRecords.size} HC HRV) • $permBadge$errSuffix"
             }
             Log.i(TAG, msg)
             Result.success(msg)
         } catch (e: Exception) {
             Log.e(TAG, "Health Connect sync error", e)
-            Result.failure(e)
+            Result.failure(IllegalStateException("[$ts] HC error (${e.javaClass.simpleName}): ${e.localizedMessage}"))
         }
     }
 }

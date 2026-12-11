@@ -178,20 +178,29 @@ fun SomaCompanionScreen() {
     var vigGoalInput by remember { mutableStateOf(savedGoals.third.toString()) }
     var noiseDbInput by remember { mutableStateOf(MobileBiometricsStore.loadNoiseThreshold(context).toString()) }
 
+    var isSyncingHc by remember { mutableStateOf(false) }
+
     val hcPermLauncher = rememberLauncherForActivityResult(
         contract = PermissionController.createRequestPermissionResultContract()
     ) { granted ->
-        if (granted.isNotEmpty()) {
-            scope.launch {
-                SomaMobileState.setHealthConnectStatus("Syncing 30 days of sleep & HRV...")
-                val res = HealthConnectManager.syncLast30Days(context)
-                SomaMobileState.refreshFromDb(SomaHealthDb.get(context))
-                SomaMobileState.setHealthConnectStatus(
-                    res.fold(onSuccess = { it }, onFailure = { "Error: ${it.localizedMessage}" })
-                )
+        val ts = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date())
+        scope.launch {
+            try {
+                if (granted.isNotEmpty() || HealthConnectManager.hasReadablePermissions(context)) {
+                    SomaMobileState.setHealthConnectStatus("[$ts] Permissions granted — syncing 29 days of sleep & HRV...")
+                    val res = HealthConnectManager.syncLast30Days(context)
+                    SomaMobileState.refreshFromDb(SomaHealthDb.get(context))
+                    SomaMobileState.setHealthConnectStatus(
+                        res.fold(onSuccess = { it }, onFailure = { it.localizedMessage ?: "Sync error" })
+                    )
+                } else {
+                    SomaMobileState.setHealthConnectStatus(
+                        "[$ts] Permission popup blocked or denied — tap the gear button (⚙) → App permissions → Soma Watch → Allow all"
+                    )
+                }
+            } finally {
+                isSyncingHc = false
             }
-        } else {
-            SomaMobileState.setHealthConnectStatus("Health Connect permissions denied")
         }
     }
 
@@ -260,20 +269,40 @@ fun SomaCompanionScreen() {
     }
 
     fun triggerHealthConnectSync() {
+        if (isSyncingHc) return
+        isSyncingHc = true
+        val ts = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date())
+        SomaMobileState.setHealthConnectStatus("[$ts] Checking Health Connect...")
         scope.launch {
-            if (!HealthConnectManager.isAvailable(context)) {
-                SomaMobileState.setHealthConnectStatus("Install Health Connect from Google Play to sync Samsung Health")
-                return@launch
-            }
-            if (HealthConnectManager.hasAllPermissions(context)) {
-                SomaMobileState.setHealthConnectStatus("Syncing 30 days of sleep & HRV...")
-                val res = HealthConnectManager.syncLast30Days(context)
-                SomaMobileState.refreshFromDb(SomaHealthDb.get(context))
-                SomaMobileState.setHealthConnectStatus(
-                    res.fold(onSuccess = { it }, onFailure = { "Error: ${it.localizedMessage}" })
-                )
-            } else {
-                hcPermLauncher.launch(HealthConnectManager.REQUIRED_PERMISSIONS)
+            try {
+                val sdk = HealthConnectManager.sdkStatus(context)
+                if (sdk != androidx.health.connect.client.HealthConnectClient.SDK_AVAILABLE) {
+                    SomaMobileState.setHealthConnectStatus("[$ts] Health Connect unavailable (SDK code $sdk) — install/update from Google Play")
+                    isSyncingHc = false
+                    return@launch
+                }
+                if (HealthConnectManager.hasReadablePermissions(context)) {
+                    SomaMobileState.setHealthConnectStatus("[$ts] Syncing sleep & HRV from Health Connect...")
+                    val res = HealthConnectManager.syncLast30Days(context)
+                    SomaMobileState.refreshFromDb(SomaHealthDb.get(context))
+                    SomaMobileState.setHealthConnectStatus(
+                        res.fold(onSuccess = { it }, onFailure = { it.localizedMessage ?: "Sync error" })
+                    )
+                    isSyncingHc = false
+                } else {
+                    SomaMobileState.setHealthConnectStatus("[$ts] Requesting Health Connect read permissions...")
+                    try {
+                        hcPermLauncher.launch(HealthConnectManager.REQUIRED_PERMISSIONS)
+                    } catch (e: Exception) {
+                        SomaMobileState.setHealthConnectStatus(
+                            "[$ts] Could not open permission popup (${e.javaClass.simpleName}) — tap gear icon (⚙) to grant Soma Watch manually"
+                        )
+                        isSyncingHc = false
+                    }
+                }
+            } catch (e: Exception) {
+                SomaMobileState.setHealthConnectStatus("[$ts] HC error (${e.javaClass.simpleName}): ${e.localizedMessage}")
+                isSyncingHc = false
             }
         }
     }
@@ -295,6 +324,7 @@ fun SomaCompanionScreen() {
         dailyHrvTrend = dailyHrvTrend,
         watchLogs = watchLogs,
         hcStatus = hcStatus,
+        isSyncingHc = isSyncingHc,
         localApiUrl = localApiUrl,
         isBusy = isBusy,
         maxHrInput = maxHrInput,
@@ -411,6 +441,7 @@ fun SomaCompanionScaffold(
     dailyHrvTrend: List<DailyHrvPoint>,
     watchLogs: List<WatchLogEntry>,
     hcStatus: String,
+    isSyncingHc: Boolean = false,
     localApiUrl: String?,
     isBusy: Boolean,
     maxHrInput: String = "190",
@@ -588,13 +619,17 @@ fun SomaCompanionScaffold(
                     onOpenCardio = { onSelectTab(CompanionTab.CARDIO) },
                     onOpenSleep = { onSelectTab(CompanionTab.SLEEP) },
                     onOpenStudio = { onSelectTab(CompanionTab.STUDIO) },
-                    onSyncHealthConnect = onSyncHealthConnect
+                    onSyncHealthConnect = {
+                        onSelectTab(CompanionTab.SLEEP)
+                        onSyncHealthConnect()
+                    }
                 )
 
                 CompanionTab.SLEEP -> SleepTabContent(
                     sleepNights = sleepNights,
                     dailyHrvTrend = dailyHrvTrend,
                     hcStatus = hcStatus,
+                    isSyncingHc = isSyncingHc,
                     onSyncHealthConnect = onSyncHealthConnect,
                     onOpenHealthConnectSettings = onOpenHealthConnectSettings
                 )
@@ -881,6 +916,7 @@ private fun SleepTabContent(
     sleepNights: List<SleepNightDetail>,
     dailyHrvTrend: List<DailyHrvPoint>,
     hcStatus: String,
+    isSyncingHc: Boolean = false,
     onSyncHealthConnect: () -> Unit,
     onOpenHealthConnectSettings: () -> Unit
 ) {
@@ -911,7 +947,7 @@ private fun SleepTabContent(
             }
             Text(
                 text = hcStatus,
-                color = CompanionColors.TextSecondary,
+                color = if (hcStatus.startsWith("[")) CompanionColors.Cyan else CompanionColors.TextSecondary,
                 fontSize = 12.sp,
                 lineHeight = 17.sp
             )
@@ -927,6 +963,7 @@ private fun SleepTabContent(
             ) {
                 Button(
                     onClick = onSyncHealthConnect,
+                    enabled = !isSyncingHc,
                     modifier = Modifier.weight(1f),
                     shape = RoundedCornerShape(13.dp),
                     colors = ButtonDefaults.buttonColors(
@@ -936,7 +973,11 @@ private fun SleepTabContent(
                 ) {
                     Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("Sync Health Connect", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        if (isSyncingHc) "Syncing..." else "Sync Health Connect",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
                 }
                 Button(
                     onClick = onOpenHealthConnectSettings,
