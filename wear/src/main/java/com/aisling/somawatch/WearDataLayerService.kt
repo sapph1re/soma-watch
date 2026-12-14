@@ -47,6 +47,11 @@ class WearDataLayerService : WearableListenerService() {
                     }
                 }
             }
+            "/soma/request_sleep_sync" -> {
+                scope.launch {
+                    OvernightSleepLogger.syncFullHistoryToPhone(applicationContext)
+                }
+            }
             "/soma/ota_available" -> {
                 if (payload == "UP_TO_DATE" || payload.isBlank()) {
                     SomaWearState.setAvailableUpdate(null)

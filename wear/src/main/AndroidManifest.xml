@@ -146,6 +146,10 @@
             android:exported="false" />
 
         <receiver
+            android:name=".SleepAlarmReceiver"
+            android:exported="false" />
+
+        <receiver
             android:name=".PackageReplacedReceiver"
             android:exported="true">
             <intent-filter>

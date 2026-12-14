@@ -399,6 +399,12 @@ class SomaHealthDb(context: Context) : SQLiteOpenHelper(
 
     private data class RawWatchSleepSample(val ts: Long, val hr: Int, val hrvMs: Int?)
 
+    fun countWatchSleepSamples(): Int {
+        readableDatabase.rawQuery("SELECT COUNT(*) FROM watch_sleep_samples", null).use { c ->
+            return if (c.moveToFirst()) c.getInt(0) else 0
+        }
+    }
+
     private fun loadWatchSleepSamplesSince(sinceMs: Long): List<RawWatchSleepSample> {
         val out = mutableListOf<RawWatchSleepSample>()
         readableDatabase.rawQuery(
@@ -512,11 +518,11 @@ class SomaHealthDb(context: Context) : SQLiteOpenHelper(
             }
         }
         val watchNativeNights = clusters.mapNotNull { cl ->
-            if (cl.size < 4) return@mapNotNull null
+            if (cl.size < 3) return@mapNotNull null
             val startMs = cl.first().ts
             val endMs = cl.last().ts
             val durMin = ((endMs - startMs) / 60_000L).toInt()
-            if (durMin < 90) return@mapNotNull null
+            if (durMin < 45) return@mapNotNull null
             val hrSeries = cl.map { s ->
                 SleepHrPoint(
                     offsetMin = ((s.ts - startMs) / 60_000L).toInt().coerceAtLeast(0),

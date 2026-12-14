@@ -266,15 +266,16 @@ object HealthConnectManager {
             db.writeExportFile(context)
 
             val watchNights = db.loadRecentSleepNights(14).size
+            val watchSampleCount = db.countWatchSleepSamples()
             val errSuffix = if (errors.isNotEmpty()) " | Err: ${errors.joinToString("; ")}" else ""
             val msg = if (sleepRecords.isEmpty()) {
                 if (watchNights > 0) {
-                    "[$ts] $permBadge • HC Sleep: 0$recentHrDiag • $watchNights Soma Watch night(s) loaded$errSuffix"
+                    "[$ts] $permBadge • HC Sleep: 0$recentHrDiag • Watch: $watchNights night(s) ($watchSampleCount pts)$errSuffix"
                 } else {
-                    "[$ts] $permBadge • HC Sleep: 0$recentHrDiag. In Health Connect check BOTH Samsung Health (Write) & Soma Watch (Read).$errSuffix"
+                    "[$ts] $permBadge • HC Sleep: 0$recentHrDiag • Watch pts: $watchSampleCount. Watch wakes every 15m tonight (22:00–10:00) to log HR+HRV.$errSuffix"
                 }
             } else {
-                "[$ts] Synced ${sleepRecords.size} nights ($totalSleepHrSamples HR pts, ${hrvRecords.size} HC HRV) • $permBadge$errSuffix"
+                "[$ts] Synced ${sleepRecords.size} HC nights ($totalSleepHrSamples HR pts) + $watchSampleCount Watch pts • $permBadge$errSuffix"
             }
             Log.i(TAG, msg)
             Result.success(msg)

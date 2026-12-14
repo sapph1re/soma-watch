@@ -185,6 +185,8 @@ fun SomaCompanionScreen() {
     ) { granted ->
         val ts = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date())
         scope.launch {
+            // Also ask Galaxy Watch 8 to flush any archived overnight BioActive HR/HRV samples
+            requestWatchSleepSync(context)
             try {
                 if (granted.isNotEmpty() || HealthConnectManager.hasReadablePermissions(context)) {
                     SomaMobileState.setHealthConnectStatus("[$ts] Permissions granted — syncing 29 days of sleep & HRV...")
@@ -274,6 +276,8 @@ fun SomaCompanionScreen() {
         val ts = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date())
         SomaMobileState.setHealthConnectStatus("[$ts] Checking Health Connect...")
         scope.launch {
+            // Also ask Galaxy Watch 8 to flush any archived overnight BioActive HR/HRV samples
+            requestWatchSleepSync(context)
             try {
                 val sdk = HealthConnectManager.sdkStatus(context)
                 if (sdk != androidx.health.connect.client.HealthConnectClient.SDK_AVAILABLE) {
@@ -974,7 +978,7 @@ private fun SleepTabContent(
                     Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
-                        if (isSyncingHc) "Syncing..." else "Sync Health Connect",
+                        if (isSyncingHc) "Syncing..." else "Sync Sleep (HC + Watch)",
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold
                     )
@@ -1569,6 +1573,17 @@ private suspend fun refreshConnectedWatch(context: Context) {
         }
     } catch (e: Exception) {
         SomaMobileState.setConnectedWatch("Data Layer error: ${e.localizedMessage}")
+    }
+}
+
+private suspend fun requestWatchSleepSync(context: Context) {
+    runCatching {
+        val nodes = Wearable.getNodeClient(context).connectedNodes.await()
+        nodes.forEach { node ->
+            Wearable.getMessageClient(context)
+                .sendMessage(node.id, "/soma/request_sleep_sync", "sync".toByteArray(Charsets.UTF_8))
+                .await()
+        }
     }
 }
 

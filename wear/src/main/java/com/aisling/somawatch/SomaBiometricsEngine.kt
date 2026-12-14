@@ -242,6 +242,12 @@ object SomaBiometricsEngine : SensorEventListener {
                 val now = System.currentTimeMillis()
                 val nowElapsed = SystemClock.elapsedRealtime()
 
+                // Morning failsafe: never stay suspended in night quiet mode after 10:00 AM
+                if (nightQuietSuspended && !OvernightSleepLogger.isNightHours()) {
+                    exitNightQuietMode(ctx)
+                    SomaEventLog.record(ctx, "Morning failsafe: resumed daytime Auto-Cardio")
+                }
+
                 // Watchdog: if HR sensor stalled in background while active, re-register (skip during night quiet mode)
                 val stallTimeoutMs = if (sensorsInBatchedMode) 45_000L else 30_000L
                 if (!nightQuietSuspended &&
