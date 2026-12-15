@@ -137,6 +137,12 @@ object SomaBiometricsEngine : SensorEventListener {
     private var lastActiveHrCount = 0L
     private var lastActiveZone1Sec = 0
     private var lastAutoSuggestMs = 0L
+    private var lastHarmonicResetElapsedMs = 0L
+    private var stationaryHighHrStartElapsedMs = 0L
+    private var lastRestingHrBpm = 0
+    private var lastRestingHrElapsedMs = 0L
+    @Volatile
+    private var isRecalibratingHr = false
     private val recentHr7s = ArrayDeque<Int>(10)
     private val cooldownHrSamples = mutableListOf<Pair<Int, Int>>() // (sec, hr) for tau fit during manual HRR
     private var passivePeakHr = 0
@@ -384,7 +390,10 @@ object SomaBiometricsEngine : SensorEventListener {
             lastEffortSeenElapsedMs = sampleElapsedMs
 
             val sustainedSec = ((sampleElapsedMs - effortStartElapsedMs) / 1000L).toInt()
-            val shouldTrigger = sustainedSec >= 90 || (sustainedSec >= 60 && hr >= strongZone2Threshold && movingRecently)
+            // Require real movement unless HR is unmistakably vigorous (>=145, e.g. stationary bike),
+            // preventing resting optical PPG 2x harmonic locks (120–130 bpm on couch) from falsely starting cardio!
+            val shouldTrigger = (sustainedSec >= 90 && (movingRecently || hr >= 145)) ||
+                (sustainedSec >= 60 && hr >= strongZone2Threshold && movingRecently)
             val nowWallMs = System.currentTimeMillis()
             if (shouldTrigger && nowWallMs - lastAutoSuggestMs > 8 * 60 * 1000L) {
                 lastAutoSuggestMs = nowWallMs
@@ -874,12 +883,48 @@ object SomaBiometricsEngine : SensorEventListener {
 
         when (event.sensor.type) {
             Sensor.TYPE_HEART_RATE -> {
+                // Reject no-contact / explicitly unreliable optical readings from BioActive DSP
+                if (event.accuracy == SensorManager.SENSOR_STATUS_NO_CONTACT ||
+                    event.accuracy == SensorManager.SENSOR_STATUS_UNRELIABLE
+                ) {
+                    return
+                }
                 val hr = values[0].roundToInt()
                 if (hr in 35..230) {
                     // Always use SystemClock.elapsedRealtime() so onSensorChanged & passiveObserver
                     // share one single clock domain (fixes Exynos event.timestamp offset resetting Auto-Start!)
                     val nowElapsedMs = SystemClock.elapsedRealtime()
                     lastHrEventElapsedMs = nowElapsedMs
+
+                    // Detect BioActive optical PPG 2x harmonic lock while completely stationary
+                    // (e.g., sitting still at 62 bpm while sensor locks onto dicrotic notch at 124 bpm)
+                    val stationaryNow = rollingAccelMag < 0.35 &&
+                        (lastSignificantMoveElapsedMs == 0L || nowElapsedMs - lastSignificantMoveElapsedMs > 25_000L)
+
+                    if (hr < 88) {
+                        lastRestingHrBpm = hr
+                        lastRestingHrElapsedMs = nowElapsedMs
+                        stationaryHighHrStartElapsedMs = 0L
+                    } else if (_state.value.phase == WorkoutPhase.IDLE && stationaryNow && hr in 108..155) {
+                        val sudden2xJump = lastRestingHrBpm in 45..82 &&
+                            nowElapsedMs - lastRestingHrElapsedMs <= 90_000L &&
+                            hr >= (lastRestingHrBpm * 1.65f).roundToInt()
+                        if (stationaryHighHrStartElapsedMs == 0L) {
+                            stationaryHighHrStartElapsedMs = nowElapsedMs
+                        }
+                        val stuckStationaryHigh = (nowElapsedMs - stationaryHighHrStartElapsedMs) >= 20_000L
+                        val canRecalibrate = !isRecalibratingHr &&
+                            (lastHarmonicResetElapsedMs == 0L || nowElapsedMs - lastHarmonicResetElapsedMs >= 90_000L)
+                        if ((sudden2xJump || stuckStationaryHigh) && canRecalibrate) {
+                            lastHarmonicResetElapsedMs = nowElapsedMs
+                            stationaryHighHrStartElapsedMs = 0L
+                            appContext?.let { ctx -> triggerHrHardwareRecalibration(ctx, hr, lastRestingHrBpm) }
+                            return
+                        }
+                    } else {
+                        stationaryHighHrStartElapsedMs = 0L
+                    }
+
                     synchronized(recentHr7s) {
                         if (recentHr7s.size >= 7) recentHr7s.removeFirst()
                         recentHr7s.addLast(hr)
@@ -1080,6 +1125,32 @@ object SomaBiometricsEngine : SensorEventListener {
             restType = "passive",
             context = "cooldown"
         )
+    }
+
+    /**
+     * Breaks Samsung BioActive PPG 2x harmonic lock (dicrotic-notch double counting) by
+     * briefly releasing the HR + raw PPG listeners for 2.5s so the hardware DSP drops its
+     * locked Kalman state and re-acquires the true fundamental heartbeat cleanly.
+     */
+    private fun triggerHrHardwareRecalibration(ctx: Context, suspectHr: Int, priorRestingHr: Int) {
+        if (isRecalibratingHr) return
+        isRecalibratingHr = true
+        val batched = sensorsInBatchedMode
+        Log.w(TAG, "Suspected 2x PPG harmonic lock while stationary (hr=$suspectHr vs prior=$priorRestingHr); resetting BioActive HR sensor")
+        SomaEventLog.record(ctx, "PPG 2x lock reset (hr=$suspectHr, rest=$priorRestingHr)", syncToPhone = true)
+        continuousHrrTracker.reset()
+        ppgIbiExtractor.reset()
+        scope.launch {
+            try {
+                unregisterSensors()
+                delay(2500L)
+                if (!nightQuietSuspended) {
+                    registerSensors(ctx, batched = batched)
+                }
+            } finally {
+                isRecalibratingHr = false
+            }
+        }
     }
 
     override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit

@@ -134,6 +134,17 @@ class ContinuousHrrTracker(private val restingHrEstimate: Double = 60.0) {
         val dropBpm = (peakHr - endHr).roundToInt()
         if (dropBpm < 8) return null // Require meaningful >=8 BPM recovery
 
+        // Reject optical PPG 2x->1x harmonic unlock cliffs (e.g. sudden >=26 bpm plunge within <=6s)
+        for (i in points.indices) {
+            for (j in i + 1 until points.size) {
+                val dtSec = points[j].timeSec - points[i].timeSec
+                if (dtSec > 6) break
+                if (points[i].hr - points[j].hr >= 26.0) {
+                    return null
+                }
+            }
+        }
+
         // Use points up to the minimum HR (and within first 45s for Imai T30 vagal constant)
         val fitWindow = points.filter { it.timeSec <= minOf(minPoint.timeSec, 45) }
         val baseRest = minOf(restingHrEstimate, endHr - 6.0).coerceIn(42.0, 75.0)
