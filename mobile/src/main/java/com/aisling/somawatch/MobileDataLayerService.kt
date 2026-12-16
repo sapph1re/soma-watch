@@ -48,6 +48,21 @@ class MobileDataLayerService : WearableListenerService() {
                     SomaMobileState.setWatchEventLogs(db.loadRecentWatchLogs(30))
                 }
             }
+            "/soma/gestures_state" -> {
+                MobileGestureCodec.parseConfig(payload)?.let { cfg ->
+                    SomaMobileState.setGestureConfig(cfg)
+                }
+            }
+            "/soma/gesture_event" -> {
+                MobileGestureCodec.parseEvent(payload)?.let { ev ->
+                    SomaMobileState.recordGestureEvent(ev)
+                    if (ev.matched) {
+                        SomaMobileState.recordWatchMessage(
+                            "Gesture ✓ ${ev.name} (${ev.confidence}%) → ${MobileGestureCodec.actionLabel(ev.actionId)}"
+                        )
+                    }
+                }
+            }
             "/soma/voice_audio_bytes" -> {
                 val rawBytes = messageEvent.data
                 val nodeId = messageEvent.sourceNodeId

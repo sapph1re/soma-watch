@@ -166,6 +166,8 @@ fun SomaCompanionScreen() {
     val recentWorkouts by SomaMobileState.recentWorkouts.collectAsState()
     val dailyHrvTrend by SomaMobileState.dailyHrvTrend.collectAsState()
     val watchLogs by SomaMobileState.watchEventLogs.collectAsState()
+    val gestureConfig by SomaMobileState.gestureConfig.collectAsState()
+    val gestureEvents by SomaMobileState.gestureEvents.collectAsState()
     val hcStatus by SomaMobileState.healthConnectStatus.collectAsState()
     val localApiUrl by SomaLocalApiServer.runningUrl.collectAsState()
     val isBusy by SomaMobileState.isBusy.collectAsState()
@@ -268,6 +270,7 @@ fun SomaCompanionScreen() {
 
     LaunchedEffect(Unit) {
         refreshConnectedWatch(context)
+        requestWatchGestureState(context)
     }
 
     fun triggerHealthConnectSync() {
@@ -327,6 +330,15 @@ fun SomaCompanionScreen() {
         recentWorkouts = recentWorkouts,
         dailyHrvTrend = dailyHrvTrend,
         watchLogs = watchLogs,
+        gestureConfig = gestureConfig,
+        gestureEvents = gestureEvents,
+        onUpdateGestureConfig = { newCfg ->
+            SomaMobileState.setGestureConfig(newCfg)
+            scope.launch { pushGestureConfigToWatch(context, newCfg) }
+        },
+        onRefreshGestures = {
+            scope.launch { requestWatchGestureState(context) }
+        },
         hcStatus = hcStatus,
         isSyncingHc = isSyncingHc,
         localApiUrl = localApiUrl,
@@ -444,6 +456,10 @@ fun SomaCompanionScaffold(
     recentWorkouts: List<WorkoutRecord>,
     dailyHrvTrend: List<DailyHrvPoint>,
     watchLogs: List<WatchLogEntry>,
+    gestureConfig: MobileGestureConfig = MobileGestureConfig(),
+    gestureEvents: List<MobileGestureEvent> = emptyList(),
+    onUpdateGestureConfig: (MobileGestureConfig) -> Unit = {},
+    onRefreshGestures: () -> Unit = {},
     hcStatus: String,
     isSyncingHc: Boolean = false,
     localApiUrl: String?,
@@ -657,6 +673,10 @@ fun SomaCompanionScaffold(
                     connectedWatch = connectedWatch,
                     lastWatchMessage = lastWatchMessage,
                     watchLogs = watchLogs,
+                    gestureConfig = gestureConfig,
+                    gestureEvents = gestureEvents,
+                    onUpdateGestureConfig = onUpdateGestureConfig,
+                    onRefreshGestures = onRefreshGestures,
                     onRefreshWatch = onRefreshWatch,
                     onPingWatch = onPingWatch,
                     mapPackInfo = mapPackInfo,
@@ -1118,6 +1138,10 @@ private fun StudioTabContent(
     connectedWatch: String,
     lastWatchMessage: String,
     watchLogs: List<WatchLogEntry>,
+    gestureConfig: MobileGestureConfig,
+    gestureEvents: List<MobileGestureEvent>,
+    onUpdateGestureConfig: (MobileGestureConfig) -> Unit,
+    onRefreshGestures: () -> Unit,
     onRefreshWatch: () -> Unit,
     onPingWatch: () -> Unit,
     mapPackInfo: OfflineMapPackInfo?,
@@ -1241,7 +1265,15 @@ private fun StudioTabContent(
         }
     }
 
-    // 2. Offline Running Map Pack
+    // 2. Custom Gesture Studio (6-Axis IMU Vocabulary + Live Debug Feed)
+    GestureStudioCard(
+        config = gestureConfig,
+        recentEvents = gestureEvents,
+        onUpdateConfig = onUpdateGestureConfig,
+        onRefreshFromWatch = onRefreshGestures
+    )
+
+    // 3. Offline Running Map Pack
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(22.dp),
@@ -1582,6 +1614,30 @@ private suspend fun requestWatchSleepSync(context: Context) {
         nodes.forEach { node ->
             Wearable.getMessageClient(context)
                 .sendMessage(node.id, "/soma/request_sleep_sync", "sync".toByteArray(Charsets.UTF_8))
+                .await()
+        }
+    }
+}
+
+private suspend fun pushGestureConfigToWatch(context: Context, cfg: MobileGestureConfig) {
+    runCatching {
+        val payload = MobileGestureCodec.encodeConfig(cfg).toByteArray(Charsets.UTF_8)
+        val nodes = Wearable.getNodeClient(context).connectedNodes.await()
+        nodes.forEach { node ->
+            Wearable.getMessageClient(context)
+                .sendMessage(node.id, "/soma/gestures_config", payload)
+                .await()
+        }
+        SomaMobileState.recordWatchMessage("Synced ${cfg.gestures.size} custom gesture(s) to Galaxy Watch 8")
+    }
+}
+
+private suspend fun requestWatchGestureState(context: Context) {
+    runCatching {
+        val nodes = Wearable.getNodeClient(context).connectedNodes.await()
+        nodes.forEach { node ->
+            Wearable.getMessageClient(context)
+                .sendMessage(node.id, "/soma/gestures_request_state", "req".toByteArray(Charsets.UTF_8))
                 .await()
         }
     }

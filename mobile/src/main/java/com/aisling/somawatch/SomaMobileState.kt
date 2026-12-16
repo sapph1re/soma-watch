@@ -55,6 +55,12 @@ object SomaMobileState {
     private val _watchEventLogs = MutableStateFlow<List<WatchLogEntry>>(emptyList())
     val watchEventLogs: StateFlow<List<WatchLogEntry>> = _watchEventLogs
 
+    private val _gestureConfig = MutableStateFlow(MobileGestureConfig())
+    val gestureConfig: StateFlow<MobileGestureConfig> = _gestureConfig
+
+    private val _gestureEvents = MutableStateFlow<List<MobileGestureEvent>>(emptyList())
+    val gestureEvents: StateFlow<List<MobileGestureEvent>> = _gestureEvents
+
     private val _healthConnectStatus = MutableStateFlow("Health Connect ready (Sleep + HRV from Samsung Health)")
     val healthConnectStatus: StateFlow<String> = _healthConnectStatus
 
@@ -87,6 +93,14 @@ object SomaMobileState {
 
     fun setWatchEventLogs(logs: List<WatchLogEntry>) {
         _watchEventLogs.value = logs
+    }
+
+    fun setGestureConfig(cfg: MobileGestureConfig) {
+        _gestureConfig.value = cfg
+    }
+
+    fun recordGestureEvent(ev: MobileGestureEvent) {
+        _gestureEvents.value = (listOf(ev) + _gestureEvents.value).take(20)
     }
 
     fun refreshFromDb(db: SomaHealthDb) {

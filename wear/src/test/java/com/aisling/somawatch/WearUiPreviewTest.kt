@@ -158,6 +158,96 @@ class WearUiPreviewTest {
         saveRoundPreview("wear_recovery_history.png")
     }
 
+    @Test
+    fun renderDanceModeScreen() {
+        composeRule.mainClock.autoAdvance = false
+        composeRule.setContent {
+            MaterialTheme {
+                DanceModeScreen(
+                    bio = sampleBio.copy(
+                        currentHr = 154,
+                        currentZone = 4,
+                        elapsedSeconds = 42 * 60 + 15,
+                        activityType = CardioActivityType.DANCE,
+                        sessionLiveDb = 96,
+                        detectedMusicBpm = 174
+                    ),
+                    noise = NoiseUiState(currentDb = 96, peakDbToday = 102, thresholdDb = 85, isMonitoring = true),
+                    onSwitchToRunView = {},
+                    onStartHrr = {},
+                    onStopNow = {}
+                )
+            }
+        }
+        saveRoundPreview("wear_dance_mode.png")
+    }
+
+    @Test
+    fun renderGestureLabScreen() {
+        val sampleGestures = listOf(
+            CustomGesture("double_twist", "Double Twist", GestureAction.TEST_HAPTIC, List(5) { FloatArray(192) }, 0.34f),
+            CustomGesture("wrist_flick", "Wrist Flick", GestureAction.TOGGLE_DANCE, List(5) { FloatArray(192) }, 0.39f)
+        )
+        composeRule.mainClock.autoAdvance = false
+        composeRule.setContent {
+            MaterialTheme {
+                GestureLabScreen(
+                    state = GestureEngineUiState(
+                        gestures = sampleGestures,
+                        bgMode = GestureBgMode.WAKE_WINDOW,
+                        sensitivity = GestureSensitivity.BALANCED,
+                        isListening = true,
+                        isTestModeActive = true,
+                        liveEnergy = 0.62f,
+                        lastMatch = GestureMatchResult("double_twist", "Double Twist", GestureAction.TEST_HAPTIC, 0.36f, 0.58f, 91, true)
+                    ),
+                    onToggleTestMode = {},
+                    onCycleBgMode = {},
+                    onCycleSensitivity = {},
+                    onStartRecord = {},
+                    onFinishRecordEarly = {},
+                    onCancelRecord = {},
+                    onCycleAction = {},
+                    onAddGesture = {},
+                    onBack = {}
+                )
+            }
+        }
+        saveRoundPreview("wear_gesture_lab.png")
+    }
+
+    @Test
+    fun renderGestureRecordingScreen() {
+        val sampleGestures = listOf(
+            CustomGesture("double_twist", "Double Twist", GestureAction.TEST_HAPTIC, emptyList(), 0.45f)
+        )
+        composeRule.mainClock.autoAdvance = false
+        composeRule.setContent {
+            MaterialTheme {
+                GestureLabScreen(
+                    state = GestureEngineUiState(
+                        gestures = sampleGestures,
+                        recordingGestureId = "double_twist",
+                        recordingTakeCount = 3,
+                        recordingTargetTakes = 5,
+                        isCapturingStroke = true,
+                        liveEnergy = 0.78f
+                    ),
+                    onToggleTestMode = {},
+                    onCycleBgMode = {},
+                    onCycleSensitivity = {},
+                    onStartRecord = {},
+                    onFinishRecordEarly = {},
+                    onCancelRecord = {},
+                    onCycleAction = {},
+                    onAddGesture = {},
+                    onBack = {}
+                )
+            }
+        }
+        saveRoundPreview("wear_gesture_recording.png")
+    }
+
     private fun saveRoundPreview(fileName: String) {
         composeRule.mainClock.advanceTimeBy(600L)
         Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()

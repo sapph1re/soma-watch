@@ -43,7 +43,10 @@ class SomaHealthDb(context: Context) : SQLiteOpenHelper(
                 hrr2 INTEGER,
                 z2_sec INTEGER NOT NULL,
                 z3_sec INTEGER NOT NULL,
-                vig_sec INTEGER NOT NULL
+                vig_sec INTEGER NOT NULL,
+                activity_type TEXT NOT NULL DEFAULT 'run',
+                avg_db INTEGER NOT NULL DEFAULT 0,
+                peak_db INTEGER NOT NULL DEFAULT 0
             )
             """.trimIndent()
         )
@@ -170,6 +173,11 @@ class SomaHealthDb(context: Context) : SQLiteOpenHelper(
         if (oldVersion < 4) {
             createWatchOvernightAndLogsTables(db)
         }
+        if (oldVersion < 5) {
+            runCatching { db.execSQL("ALTER TABLE workouts ADD COLUMN activity_type TEXT NOT NULL DEFAULT 'run'") }
+            runCatching { db.execSQL("ALTER TABLE workouts ADD COLUMN avg_db INTEGER NOT NULL DEFAULT 0") }
+            runCatching { db.execSQL("ALTER TABLE workouts ADD COLUMN peak_db INTEGER NOT NULL DEFAULT 0") }
+        }
     }
 
     fun insertWorkout(s: SyncedBiometricsSummary, z3Sec: Int = 0) {
@@ -184,6 +192,9 @@ class SomaHealthDb(context: Context) : SQLiteOpenHelper(
             put("z2_sec", s.sessionZ2Sec)
             put("z3_sec", z3Sec)
             put("vig_sec", s.sessionVigSec)
+            put("activity_type", s.activityType)
+            put("avg_db", s.avgDb)
+            put("peak_db", s.peakDb)
         }
         writableDatabase.insert("workouts", null, cv)
         if (s.hrr1 >= 0 || s.hrr2 >= 0) {
@@ -349,7 +360,8 @@ class SomaHealthDb(context: Context) : SQLiteOpenHelper(
         val out = mutableListOf<WorkoutRecord>()
         readableDatabase.rawQuery(
             """
-            SELECT timestamp, duration_sec, avg_hr, peak_hr, hrv_ms, hrr1, hrr2, z2_sec, z3_sec, vig_sec
+            SELECT timestamp, duration_sec, avg_hr, peak_hr, hrv_ms, hrr1, hrr2, z2_sec, z3_sec, vig_sec,
+                   activity_type, avg_db, peak_db
             FROM workouts
             ORDER BY timestamp DESC
             LIMIT ?
@@ -368,7 +380,10 @@ class SomaHealthDb(context: Context) : SQLiteOpenHelper(
                         hrr2 = if (c.isNull(6)) null else c.getInt(6),
                         z2Sec = c.getInt(7),
                         z3Sec = c.getInt(8),
-                        vigSec = c.getInt(9)
+                        vigSec = c.getInt(9),
+                        activityType = if (c.isNull(10)) "run" else c.getString(10),
+                        avgDb = if (c.isNull(11)) 0 else c.getInt(11),
+                        peakDb = if (c.isNull(12)) 0 else c.getInt(12)
                     )
                 )
             }
@@ -917,7 +932,7 @@ class SomaHealthDb(context: Context) : SQLiteOpenHelper(
 
     companion object {
         private const val DB_NAME = "soma_health.db"
-        private const val DB_VERSION = 4
+        private const val DB_VERSION = 5
 
         @Volatile
         private var instance: SomaHealthDb? = null

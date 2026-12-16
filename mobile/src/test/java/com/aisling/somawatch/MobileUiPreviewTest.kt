@@ -115,7 +115,7 @@ class MobileUiPreviewTest {
             recentBouts = bouts
         )
         val workouts = listOf(
-            WorkoutRecord(now - 3600_000L, 2460, 144, 171, 64, 41, 58, 1520, 400, 540),
+            WorkoutRecord(now - 3600_000L, 3120, 151, 174, 64, 41, 58, 1280, 960, 720, activityType = "dance", avgDb = 95, peakDb = 103),
             WorkoutRecord(now - 2 * 86_400_000L, 1980, 138, 162, 59, 36, 51, 1380, 320, 280),
             WorkoutRecord(now - 4 * 86_400_000L, 2820, 149, 178, 70, 44, 62, 1620, 480, 720)
         )
@@ -166,6 +166,19 @@ class MobileUiPreviewTest {
                     recentWorkouts = s.workouts,
                     dailyHrvTrend = s.dailyHrv,
                     watchLogs = s.logs,
+                    gestureConfig = MobileGestureConfig(
+                        bgMode = "wake_window",
+                        sensitivity = "balanced",
+                        gestures = listOf(
+                            MobileGestureItem("double_twist", "Double Twist", "test_haptic", 5, 0.34f),
+                            MobileGestureItem("wrist_flick", "Wrist Flick", "toggle_dance", 5, 0.39f),
+                            MobileGestureItem("bike_save", "Bike Knuckle Tap", "spotify_1", 0, 0.45f)
+                        )
+                    ),
+                    gestureEvents = listOf(
+                        MobileGestureEvent(System.currentTimeMillis() - 12_000L, "Double Twist", "test_haptic", true, 92, 0.36f, 0.58f),
+                        MobileGestureEvent(System.currentTimeMillis() - 48_000L, "Wrist Flick", "toggle_dance", false, 54, 0.69f, 0.56f)
+                    ),
                     hcStatus = "Synced 12 HC sleep nights (+ Soma Watch overnight BioActive curves)",
                     localApiUrl = null,
                     isBusy = false,

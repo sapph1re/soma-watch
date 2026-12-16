@@ -66,6 +66,12 @@ data class BiometricsUiState(
     val autoDetectEnabled: Boolean = true,
     val wasAutoStarted: Boolean = false,
     val isMovingActively: Boolean = false,
+    // Run vs Dance cardio classification + live club acoustic telemetry
+    val activityType: CardioActivityType = CardioActivityType.RUN,
+    val sessionLiveDb: Int = 0,
+    val sessionAvgDb: Int = 0,
+    val sessionPeakDb: Int = 0,
+    val detectedMusicBpm: Int? = null,
     // Weekly persistent budget
     val weekly: WeeklyCardioStats = WeeklyCardioStats(
         weekKey = "",
@@ -103,7 +109,12 @@ object SomaBiometricsEngine : SensorEventListener {
     private var appContext: Context? = null
     private var sensorManager: SensorManager? = null
     private var tickerJob: Job? = null
+    private var danceClassifierJob: Job? = null
     private var passiveJob: Job? = null
+    private var manualActivityOverride: Boolean = false
+    private var consecutiveMusicHits: Int = 0
+    private var sessionDbSum: Long = 0L
+    private var sessionDbCount: Int = 0
     private var loggedRawSampleCount = 0
 
     // Rolling IBI window (ms) for RMSSD HRV computation
@@ -427,7 +438,30 @@ object SomaBiometricsEngine : SensorEventListener {
         }
     }
 
-    fun startWorkout(context: Context, autoStarted: Boolean = false) {
+    fun setActivityType(type: CardioActivityType, manual: Boolean = true) {
+        if (manual) manualActivityOverride = true
+        _state.update { it.copy(activityType = type) }
+    }
+
+    fun toggleActivityType(context: Context? = null) {
+        val next = if (_state.value.activityType == CardioActivityType.DANCE) {
+            CardioActivityType.RUN
+        } else {
+            CardioActivityType.DANCE
+        }
+        manualActivityOverride = true
+        _state.update { it.copy(activityType = next) }
+        context?.let {
+            vibrate(it, 45)
+            SomaEventLog.record(it, "Switched workout view -> ${next.displayLabel}")
+        }
+    }
+
+    fun startWorkout(
+        context: Context,
+        autoStarted: Boolean = false,
+        initialActivityType: CardioActivityType = CardioActivityType.RUN
+    ) {
         // Even on manual start, credit any recent continuous Zone 2+ effort from the last 3 minutes
         val recentPreSamples = synchronized(this) {
             val nowMs = SystemClock.elapsedRealtime()
@@ -454,15 +488,21 @@ object SomaBiometricsEngine : SensorEventListener {
             }
         }
         if (!autoStarted) {
-            SomaEventLog.record(context, "MANUAL START (pre-credited ${recentPreSamples.size} pts)", syncToPhone = true)
+            SomaEventLog.record(context, "MANUAL START (${initialActivityType.displayLabel}, pre-credited ${recentPreSamples.size} pts)", syncToPhone = true)
         }
-        startWorkout(context, autoStarted = autoStarted, preBuffer = recentPreSamples)
+        startWorkout(
+            context = context,
+            autoStarted = autoStarted,
+            preBuffer = recentPreSamples,
+            initialActivityType = initialActivityType
+        )
     }
 
     private fun startWorkout(
         context: Context,
         autoStarted: Boolean,
-        preBuffer: List<PreEffortSample>
+        preBuffer: List<PreEffortSample>,
+        initialActivityType: CardioActivityType = CardioActivityType.RUN
     ) {
         val ctx = context.applicationContext
         init(ctx)
@@ -478,6 +518,10 @@ object SomaBiometricsEngine : SensorEventListener {
         ibiWindowMs.clear()
         ppgIbiExtractor.reset()
         continuousHrrTracker.reset()
+        manualActivityOverride = !autoStarted && initialActivityType == CardioActivityType.DANCE
+        consecutiveMusicHits = 0
+        sessionDbSum = 0L
+        sessionDbCount = 0
 
         // Retroactively credit pre-buffer (Samsung-Health-style backdating for Auto-Cardio)
         var preElapsedSec = 0
@@ -547,6 +591,11 @@ object SomaBiometricsEngine : SensorEventListener {
                 hrr1Drop = null,
                 hrr2Drop = null,
                 sessionRecoveryBouts = emptyList(),
+                activityType = initialActivityType,
+                sessionLiveDb = SomaNoiseMonitor.state.value.currentDb,
+                sessionAvgDb = 0,
+                sessionPeakDb = 0,
+                detectedMusicBpm = null,
                 weekly = refreshedWeekly
             )
         }
@@ -555,6 +604,49 @@ object SomaBiometricsEngine : SensorEventListener {
         SomaMonitorService.stop(ctx)
         requestComplicationUpdate(ctx)
         startTicker(ctx)
+        startDanceClassifierLoop(ctx)
+    }
+
+    private fun startDanceClassifierLoop(ctx: Context) {
+        danceClassifierJob?.cancel()
+        danceClassifierJob = scope.launch {
+            delay(5_000L) // Let workout settle first
+            while (isActive && _state.value.phase == WorkoutPhase.ACTIVE) {
+                val res = DanceActivityClassifier.sampleLiveEnvironment(ctx)
+                if (res != null && res.dbSpl > 0) {
+                    sessionDbSum += res.dbSpl.toLong()
+                    sessionDbCount++
+                    val avgDb = (sessionDbSum / sessionDbCount).toInt()
+                    val peakDb = maxOf(_state.value.sessionPeakDb, res.dbSpl)
+                    if (res.isMusicDanceFloor) {
+                        consecutiveMusicHits++
+                    } else {
+                        consecutiveMusicHits = 0
+                    }
+                    val shouldAutoDance = !manualActivityOverride &&
+                        _state.value.activityType == CardioActivityType.RUN &&
+                        consecutiveMusicHits >= 2
+                    _state.update { cur ->
+                        cur.copy(
+                            sessionLiveDb = res.dbSpl,
+                            sessionAvgDb = avgDb,
+                            sessionPeakDb = peakDb,
+                            detectedMusicBpm = res.detectedBpm ?: cur.detectedMusicBpm,
+                            activityType = if (shouldAutoDance) CardioActivityType.DANCE else cur.activityType
+                        )
+                    }
+                    if (shouldAutoDance) {
+                        SomaEventLog.record(
+                            ctx,
+                            "Auto-classified DANCE (${res.dbSpl} dB, bass=${(res.bassRatio * 100).toInt()}%, bpm=${res.detectedBpm ?: "?"})",
+                            syncToPhone = true
+                        )
+                        vibrate(ctx, 50)
+                    }
+                }
+                delay(22_000L)
+            }
+        }
     }
 
     private fun smoothedHr7s(fallbackHr: Int): Int {
@@ -585,6 +677,8 @@ object SomaBiometricsEngine : SensorEventListener {
         val ctx = context.applicationContext
         tickerJob?.cancel()
         tickerJob = null
+        danceClassifierJob?.cancel()
+        danceClassifierJob = null
         lastAutoSuggestMs = System.currentTimeMillis()
         autoIdleSeconds = 0
 
@@ -1191,6 +1285,9 @@ object SomaBiometricsEngine : SensorEventListener {
                     put("weeklyVigGoal", s.weekly.vigorousGoalMin)
                     put("weeklyCardioLoadMin", s.weekly.cardioLoadMinutes)
                     put("weeklyCardioLoadGoal", s.weekly.cardioLoadGoalMin)
+                    put("activityType", s.activityType.wireValue)
+                    put("avgDb", s.sessionAvgDb)
+                    put("peakDb", s.sessionPeakDb)
                 }
                 val nodes = Wearable.getNodeClient(ctx).connectedNodes.await()
                 nodes.forEach { node ->

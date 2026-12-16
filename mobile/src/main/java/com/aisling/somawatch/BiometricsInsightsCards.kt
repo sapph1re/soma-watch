@@ -1006,10 +1006,11 @@ fun WorkoutHistoryCard(
                 )
                 val aeroMin = (w.z2Sec + w.z3Sec) / 60
                 val hiitMin = w.vigSec / 60
+                val isDance = w.activityType.equals("dance", ignoreCase = true)
                 Surface(
                     shape = RoundedCornerShape(14.dp),
                     color = CardInner,
-                    border = BorderStroke(1.dp, CardStroke),
+                    border = BorderStroke(1.dp, if (isDance) Color(0xFFEC4899).copy(alpha = 0.45f) else CardStroke),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Row(
@@ -1020,11 +1021,30 @@ fun WorkoutHistoryCard(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text(
-                                text = fmt.format(Date(w.timestamp)),
-                                color = InkSecondary,
-                                fontSize = 11.sp
-                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = fmt.format(Date(w.timestamp)),
+                                    color = InkSecondary,
+                                    fontSize = 11.sp
+                                )
+                                if (isDance) {
+                                    Surface(
+                                        shape = RoundedCornerShape(50),
+                                        color = Color(0xFFEC4899).copy(alpha = 0.18f)
+                                    ) {
+                                        Text(
+                                            text = if (w.avgDb > 0) "Dance • ${w.avgDb} dB" else "Dance",
+                                            color = Color(0xFFEC4899),
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 1.dp)
+                                        )
+                                    }
+                                }
+                            }
                             Text(
                                 text = "${durMin}m • Avg ${w.avgHr} / Peak ${w.peakHr} bpm",
                                 color = InkPrimary,

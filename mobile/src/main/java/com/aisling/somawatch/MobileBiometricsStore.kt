@@ -23,7 +23,10 @@ data class SyncedBiometricsSummary(
     val weeklyVigMin: Int = 0,
     val weeklyVigGoal: Int = 75,
     val weeklyCardioLoadMin: Int = 0,
-    val weeklyCardioLoadGoal: Int = 300
+    val weeklyCardioLoadGoal: Int = 300,
+    val activityType: String = "run",
+    val avgDb: Int = 0,
+    val peakDb: Int = 0
 ) {
     val weeklyAerobicMin: Int get() = weeklyZ2Min + weeklyZ3Min
 }
@@ -68,7 +71,10 @@ object MobileBiometricsStore {
                 weeklyVigMin = wVig,
                 weeklyVigGoal = wVigGoal,
                 weeklyCardioLoadMin = j.optInt("weeklyCardioLoadMin", fallbackWeeklyLoad),
-                weeklyCardioLoadGoal = j.optInt("weeklyCardioLoadGoal", wZ2Goal + wVigGoal * 2)
+                weeklyCardioLoadGoal = j.optInt("weeklyCardioLoadGoal", wZ2Goal + wVigGoal * 2),
+                activityType = j.optString("activityType", "run"),
+                avgDb = j.optInt("avgDb", 0),
+                peakDb = j.optInt("peakDb", 0)
             )
             context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
                 .edit()

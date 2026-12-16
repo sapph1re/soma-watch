@@ -52,8 +52,10 @@ import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Map
 import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.SelfImprovement
+import androidx.compose.material.icons.rounded.Sensors
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.Warning
@@ -254,6 +256,7 @@ fun SomaRootScreen() {
     val voiceErrorText by SomaWearState.voiceErrorText.collectAsState()
     val bio by SomaBiometricsEngine.state.collectAsState()
     val noise by SomaNoiseMonitor.state.collectAsState()
+    val gestureState by SomaGestureEngine.state.collectAsState()
 
     val voiceRecorder = remember { WearVoiceRecorder(context) }
     var isRecording by remember { mutableStateOf(false) }
@@ -261,6 +264,7 @@ fun SomaRootScreen() {
     var pendingWorkoutStart by remember { mutableStateOf(false) }
     var showOfflineMap by remember { mutableStateOf(false) }
     var showRecoveryHistory by remember { mutableStateOf(false) }
+    var showGestureLab by remember { mutableStateOf(false) }
 
     val locPermLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
@@ -283,8 +287,10 @@ fun SomaRootScreen() {
         }
     }
 
-    // Keep screen ON and non-minimizing during active Workout or HRR Recovery!
-    val keepAwake = bio.phase == WorkoutPhase.ACTIVE || bio.phase == WorkoutPhase.HRR_RECOVERY
+    // Keep screen ON and non-minimizing during active Workout, HRR Recovery, or Gesture Lab recording/testing!
+    val keepAwake = bio.phase == WorkoutPhase.ACTIVE ||
+        bio.phase == WorkoutPhase.HRR_RECOVERY ||
+        (showGestureLab && (gestureState.recordingGestureId != null || gestureState.isTestModeActive))
     DisposableEffect(keepAwake) {
         if (keepAwake) {
             activity?.window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -346,8 +352,9 @@ fun SomaRootScreen() {
         }
     }
 
-    // On open: start passive HR/HRV monitoring (if permitted) + silently check for newer OTA!
+    // On open: start passive HR/HRV monitoring (if permitted) + init Gesture Engine + silently check OTA!
     LaunchedEffect(Unit) {
+        SomaGestureEngine.init(context)
         if (hasHrPermission(context)) {
             SomaBiometricsEngine.startPassiveMonitoring(context)
         } else {
@@ -442,10 +449,76 @@ fun SomaRootScreen() {
                 )
             }
 
+            showGestureLab -> {
+                GestureLabScreen(
+                    state = gestureState,
+                    onToggleTestMode = {
+                        triggerVibration(context, 40)
+                        SomaGestureEngine.setTestModeActive(context, !gestureState.isTestModeActive)
+                    },
+                    onCycleBgMode = {
+                        triggerVibration(context, 40)
+                        val modes = GestureBgMode.entries
+                        val next = modes[(modes.indexOf(gestureState.bgMode) + 1) % modes.size]
+                        SomaGestureEngine.setBgMode(context, next)
+                    },
+                    onCycleSensitivity = {
+                        triggerVibration(context, 40)
+                        val sens = GestureSensitivity.entries
+                        val next = sens[(sens.indexOf(gestureState.sensitivity) + 1) % sens.size]
+                        SomaGestureEngine.setSensitivity(context, next)
+                    },
+                    onStartRecord = { id ->
+                        SomaGestureEngine.startRecording(context, id)
+                    },
+                    onFinishRecordEarly = {
+                        SomaGestureEngine.finishRecordingEarly(context)
+                    },
+                    onCancelRecord = {
+                        SomaGestureEngine.cancelRecording(context)
+                    },
+                    onCycleAction = { id ->
+                        triggerVibration(context, 35)
+                        SomaGestureEngine.cycleGestureAction(context, id)
+                    },
+                    onAddGesture = {
+                        triggerVibration(context, 45)
+                        val created = SomaGestureEngine.createGesture(
+                            context,
+                            name = "Gesture ${gestureState.gestures.size + 1}"
+                        )
+                        SomaGestureEngine.startRecording(context, created.id)
+                    },
+                    onBack = {
+                        SomaGestureEngine.setTestModeActive(context, false)
+                        showGestureLab = false
+                    }
+                )
+            }
+
+            bio.phase == WorkoutPhase.ACTIVE && bio.activityType == CardioActivityType.DANCE -> {
+                DanceModeScreen(
+                    bio = bio,
+                    noise = noise,
+                    onSwitchToRunView = {
+                        SomaBiometricsEngine.setActivityType(CardioActivityType.RUN, manual = true)
+                    },
+                    onStartHrr = { SomaBiometricsEngine.beginHrrRecovery(context) },
+                    onStopNow = {
+                        triggerVibration(context, 110)
+                        SomaBiometricsEngine.finishWorkoutNow(context)
+                    }
+                )
+            }
+
             bio.phase == WorkoutPhase.ACTIVE -> {
                 ActiveWorkoutScreen(
                     bio = bio,
                     onOpenMap = { openOfflineMap() },
+                    onSwitchToDance = {
+                        triggerVibration(context, 45)
+                        SomaBiometricsEngine.setActivityType(CardioActivityType.DANCE, manual = true)
+                    },
                     onStartHrr = { SomaBiometricsEngine.beginHrrRecovery(context) },
                     onStopNow = {
                         triggerVibration(context, 110)
@@ -561,6 +634,27 @@ fun SomaRootScreen() {
                         }
                     },
                     onOpenMap = { openOfflineMap() },
+                    onStartDance = {
+                        triggerVibration(context, 80)
+                        SomaBiometricsEngine.dismissAutoWorkoutSuggestion()
+                        if (hasHrPermission(context)) {
+                            SomaBiometricsEngine.startWorkout(
+                                context = context,
+                                autoStarted = false,
+                                initialActivityType = CardioActivityType.DANCE
+                            )
+                        } else {
+                            pendingWorkoutStart = true
+                            hrPermLauncher.launch(requiredHrPermissions())
+                        }
+                    },
+                    gestureTrainedCount = gestureState.gestures.count { it.isTrained },
+                    gestureBgLabel = gestureState.bgMode.label,
+                    onOpenGestureLab = {
+                        triggerVibration(context, 40)
+                        SomaGestureEngine.init(context)
+                        showGestureLab = true
+                    },
                     onOpenRecoveryHistory = {
                         triggerVibration(context, 40)
                         showRecoveryHistory = true
@@ -601,6 +695,10 @@ internal fun MainDashboardView(
     onMeasureNoiseOnce: () -> Unit,
     onStartVoice: () -> Unit,
     onOpenMap: () -> Unit,
+    onStartDance: () -> Unit = {},
+    gestureTrainedCount: Int = 0,
+    gestureBgLabel: String = "Wake 6s",
+    onOpenGestureLab: () -> Unit = {},
     onOpenRecoveryHistory: () -> Unit,
     onInstallOta: () -> Unit,
     onCheckOtaManual: () -> Unit,
@@ -1042,6 +1140,68 @@ internal fun MainDashboardView(
                 )
             }
 
+            // 3b. Quick Dance Mode + Gesture Lab Row
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(Color(0xFF2B102E))
+                            .border(1.dp, Color(0xFFEC4899).copy(alpha = 0.55f), RoundedCornerShape(16.dp))
+                            .clickable { onStartDance() }
+                            .padding(horizontal = 8.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.MusicNote,
+                            contentDescription = "Dance Mode",
+                            tint = Color(0xFFEC4899),
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = "Dance",
+                            color = SomaColors.TextPrimary,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1
+                        )
+                    }
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(Color(0xFF0E2336))
+                            .border(1.dp, SomaColors.Cyan.copy(alpha = 0.45f), RoundedCornerShape(16.dp))
+                            .clickable { onOpenGestureLab() }
+                            .padding(horizontal = 8.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Sensors,
+                            contentDescription = "Gesture Lab",
+                            tint = SomaColors.Cyan,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = if (gestureTrainedCount > 0) "Gestures ($gestureTrainedCount)" else "Gestures",
+                            color = SomaColors.TextPrimary,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+
             // 4. Weekly Blueprint Cardio Load (Z2×1 + Z3×1.5 + Z4-5×2, Aerobic Z2-3 & HIIT Z4-5 gauges)
             item {
                 val w = bio.weekly
@@ -1472,6 +1632,7 @@ private fun rememberCurrentClockText(tickKey: Any?): String {
 internal fun ActiveWorkoutScreen(
     bio: BiometricsUiState,
     onOpenMap: () -> Unit,
+    onSwitchToDance: () -> Unit = {},
     onStartHrr: () -> Unit,
     onStopNow: () -> Unit
 ) {
@@ -1511,7 +1672,7 @@ internal fun ActiveWorkoutScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(top = 12.dp, bottom = 24.dp, start = 16.dp, end = 16.dp),
+                .padding(top = 10.dp, bottom = 24.dp, start = 16.dp, end = 16.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.SpaceBetween
         ) {
@@ -1632,7 +1793,7 @@ internal fun ActiveWorkoutScreen(
 
             // Bottom: Compact controls tucked safely inside the round watch lower chord!
             Row(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Box(
@@ -1640,19 +1801,20 @@ internal fun ActiveWorkoutScreen(
                         .clip(RoundedCornerShape(50))
                         .background(SomaColors.EmeraldContainer)
                         .clickable { onStartHrr() }
-                        .padding(horizontal = 9.dp, vertical = 4.dp),
+                        .padding(horizontal = 7.dp, vertical = 3.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
                         text = "HRR",
                         color = SomaColors.Emerald,
-                        fontSize = 11.sp,
+                        fontSize = 10.sp,
+                        lineHeight = 12.sp,
                         fontWeight = FontWeight.Medium
                     )
                 }
                 Box(
                     modifier = Modifier
-                        .size(28.dp)
+                        .size(23.dp)
                         .clip(CircleShape)
                         .background(Color(0xFF0E3A54))
                         .clickable { onOpenMap() },
@@ -1662,7 +1824,22 @@ internal fun ActiveWorkoutScreen(
                         imageVector = Icons.Rounded.Map,
                         contentDescription = "Offline Map",
                         tint = SomaColors.Cyan,
-                        modifier = Modifier.size(15.dp)
+                        modifier = Modifier.size(13.dp)
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .size(23.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xFF2E1233))
+                        .clickable { onSwitchToDance() },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.MusicNote,
+                        contentDescription = "Dance Mode",
+                        tint = Color(0xFFEC4899),
+                        modifier = Modifier.size(13.dp)
                     )
                 }
                 Box(
@@ -1670,13 +1847,14 @@ internal fun ActiveWorkoutScreen(
                         .clip(RoundedCornerShape(50))
                         .background(Color(0xFF3A121D))
                         .clickable { onStopNow() }
-                        .padding(horizontal = 9.dp, vertical = 4.dp),
+                        .padding(horizontal = 7.dp, vertical = 3.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
                         text = "End",
                         color = SomaColors.Coral,
-                        fontSize = 11.sp,
+                        fontSize = 10.sp,
+                        lineHeight = 12.sp,
                         fontWeight = FontWeight.Medium
                     )
                 }
@@ -1704,7 +1882,7 @@ private fun WorkoutZoneRing(
         label = "workoutZoneRing_$label"
     )
     Box(
-        modifier = Modifier.size(50.dp),
+        modifier = Modifier.size(47.dp),
         contentAlignment = Alignment.Center
     ) {
         CircularProgressIndicator(

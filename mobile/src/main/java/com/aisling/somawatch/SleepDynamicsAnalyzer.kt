@@ -68,7 +68,10 @@ data class WorkoutRecord(
     val hrr2: Int?,
     val z2Sec: Int,
     val z3Sec: Int,
-    val vigSec: Int
+    val vigSec: Int,
+    val activityType: String = "run",
+    val avgDb: Int = 0,
+    val peakDb: Int = 0
 )
 
 data class DailyHrvPoint(

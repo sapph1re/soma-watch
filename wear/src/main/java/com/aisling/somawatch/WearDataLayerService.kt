@@ -52,6 +52,16 @@ class WearDataLayerService : WearableListenerService() {
                     OvernightSleepLogger.syncFullHistoryToPhone(applicationContext)
                 }
             }
+            "/soma/gestures_config" -> {
+                SomaGestureEngine.applyConfigFromPhone(applicationContext, payload)
+                vibrate(60)
+            }
+            "/soma/gestures_request_state" -> {
+                scope.launch {
+                    SomaGestureEngine.init(applicationContext)
+                    GestureStore.syncSummaryToPhone(applicationContext)
+                }
+            }
             "/soma/ota_available" -> {
                 if (payload == "UP_TO_DATE" || payload.isBlank()) {
                     SomaWearState.setAvailableUpdate(null)

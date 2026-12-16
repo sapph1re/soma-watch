@@ -94,6 +94,7 @@ class SomaMonitorService : Service() {
             SomaBiometricsEngine.startPassiveMonitoring(applicationContext)
             OvernightSleepLogger.startIfNeeded(applicationContext)
         }
+        SomaGestureEngine.startBackgroundHooks(applicationContext)
         SomaNoiseMonitor.init(applicationContext)
         if (hasMic) {
             SomaNoiseMonitor.ensureBackgroundSampling(applicationContext)
@@ -103,6 +104,7 @@ class SomaMonitorService : Service() {
 
     override fun onDestroy() {
         isRunning = false
+        SomaGestureEngine.stopBackgroundHooks(applicationContext)
         super.onDestroy()
     }
 

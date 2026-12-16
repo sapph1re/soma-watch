@@ -1,0 +1,121 @@
+package com.aisling.somawatch
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.util.Random
+import kotlin.math.PI
+import kotlin.math.exp
+import kotlin.math.roundToInt
+import kotlin.math.sin
+
+class DanceAndGestureTest {
+
+    @Test
+    fun danceClassifierDetects174BpmDrumAndBassAndRejectsStreetNoise() {
+        val sr = 8000
+        val durSec = 2.2
+        val n = (sr * durSec).roundToInt()
+
+        // 1. Synthetic 174 BPM DnB club audio (65 Hz sub-bass + punchy rhythmic kick every 60/174 = 0.3448s)
+        val beatPeriodSec = 60.0 / 174.0
+        val dnb = ShortArray(n) { i ->
+            val t = i.toDouble() / sr
+            val phaseInBeat = t % beatPeriodSec
+            val kickEnv = exp(-phaseInBeat * 18.0)
+            val sample = (sin(2.0 * PI * 68.0 * t) * 14000.0 * kickEnv) +
+                (sin(2.0 * PI * 110.0 * t) * 3200.0 * kickEnv)
+            sample.roundToInt().coerceIn(-32767, 32767).toShort()
+        }
+        val dnbRes = DanceActivityClassifier.analyzePcm(dnb, n, sr)
+        assertTrue("Expected DnB audio to classify as dance floor, got $dnbRes", dnbRes.isMusicDanceFloor)
+        assertNotNull("Expected beat BPM detection for 174 BPM DnB", dnbRes.detectedBpm)
+        assertTrue("Expected detected BPM near 174, got ${dnbRes.detectedBpm}", dnbRes.detectedBpm!! in 160..186)
+
+        // 2. Synthetic wideband street/wind noise (loudish, aperiodic)
+        val rng = Random(42)
+        val street = ShortArray(n) {
+            ((rng.nextGaussian() * 1400.0)).roundToInt().coerceIn(-32767, 32767).toShort()
+        }
+        val streetRes = DanceActivityClassifier.analyzePcm(street, n, sr)
+        assertFalse("Expected wideband street noise NOT to classify as dance music, got $streetRes", streetRes.isMusicDanceFloor)
+    }
+
+    @Test
+    fun gestureDtwSeparatesTwoDistinctWristGesturesAndRejectsRandomNoise() {
+        fun makeDoubleTwist(speedScale: Float, amp: Float, noiseSeed: Long): FloatArray {
+            val rng = Random(noiseSeed)
+            val len = (40 * speedScale).roundToInt().coerceIn(25, 65)
+            val frames = List(len) { i ->
+                val u = i.toFloat() / (len - 1)
+                val gx = (sin(u * 4.0 * PI) * 6.0 * amp + rng.nextGaussian() * 0.25).toFloat()
+                val gy = (rng.nextGaussian() * 0.3).toFloat()
+                val gz = (sin(u * 2.0 * PI) * 1.2 + rng.nextGaussian() * 0.2).toFloat()
+                val ax = (rng.nextGaussian() * 0.4).toFloat()
+                val ay = (sin(u * 4.0 * PI) * 2.5 + rng.nextGaussian() * 0.4).toFloat()
+                val az = (rng.nextGaussian() * 0.4).toFloat()
+                floatArrayOf(gx, gy, gz, ax, ay, az)
+            }
+            return GestureDtwMath.resampleAndNormalize(frames)
+        }
+
+        fun makeWristFlick(speedScale: Float, amp: Float, noiseSeed: Long): FloatArray {
+            val rng = Random(noiseSeed)
+            val len = (36 * speedScale).roundToInt().coerceIn(24, 60)
+            val frames = List(len) { i ->
+                val u = i.toFloat() / (len - 1)
+                val pulse = exp(-((u - 0.45) * (u - 0.45)) / 0.015)
+                val gx = (rng.nextGaussian() * 0.25).toFloat()
+                val gy = (pulse * 8.5 * amp + rng.nextGaussian() * 0.3).toFloat()
+                val gz = (-pulse * 4.0 * amp + rng.nextGaussian() * 0.2).toFloat()
+                val ax = (rng.nextGaussian() * 0.3).toFloat()
+                val ay = (rng.nextGaussian() * 0.3).toFloat()
+                val az = (pulse * 9.0 * amp + rng.nextGaussian() * 0.4).toFloat()
+                floatArrayOf(gx, gy, gz, ax, ay, az)
+            }
+            return GestureDtwMath.resampleAndNormalize(frames)
+        }
+
+        val twistTakes = (1..5).map { k -> makeDoubleTwist(0.90f + k * 0.05f, 0.92f + k * 0.04f, k.toLong()) }
+        val flickTakes = (1..5).map { k -> makeWristFlick(0.88f + k * 0.06f, 0.95f + k * 0.03f, (k + 20).toLong()) }
+
+        val gTwist = CustomGesture(
+            id = "twist",
+            name = "Double Twist",
+            action = GestureAction.TEST_HAPTIC,
+            templates = twistTakes,
+            intraDistance = GestureDtwMath.computeIntraClassDistance(twistTakes)
+        )
+        val gFlick = CustomGesture(
+            id = "flick",
+            name = "Wrist Flick",
+            action = GestureAction.TOGGLE_DANCE,
+            templates = flickTakes,
+            intraDistance = GestureDtwMath.computeIntraClassDistance(flickTakes)
+        )
+        val vocab = listOf(gTwist, gFlick)
+
+        val testTwist = makeDoubleTwist(1.12f, 0.85f, 999L)
+        val resTwist = GestureDtwMath.evaluateCandidate(testTwist, vocab, GestureSensitivity.BALANCED)
+        assertNotNull(resTwist)
+        assertTrue("Expected Double Twist to match, got $resTwist", resTwist!!.matched)
+        assertEquals("Double Twist", resTwist.gestureName)
+
+        val testFlick = makeWristFlick(0.92f, 1.15f, 888L)
+        val resFlick = GestureDtwMath.evaluateCandidate(testFlick, vocab, GestureSensitivity.BALANCED)
+        assertNotNull(resFlick)
+        assertTrue("Expected Wrist Flick to match, got $resFlick", resFlick!!.matched)
+        assertEquals("Wrist Flick", resFlick.gestureName)
+
+        // Random unstructured motion must NOT falsely match
+        val rng = Random(777)
+        val randomStroke = GestureDtwMath.resampleAndNormalize(
+            List(40) { FloatArray(6) { (rng.nextGaussian() * 3.0).toFloat() } }
+        )
+        val resRandom = GestureDtwMath.evaluateCandidate(randomStroke, vocab, GestureSensitivity.BALANCED)
+        assertNotNull(resRandom)
+        assertFalse("Expected random IMU noise NOT to match, got $resRandom", resRandom!!.matched)
+    }
+}
