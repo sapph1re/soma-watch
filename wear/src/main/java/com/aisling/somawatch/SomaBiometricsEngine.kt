@@ -203,6 +203,7 @@ object SomaBiometricsEngine : SensorEventListener {
         isForegroundUiVisible = visible
         if (visible && nightQuietSuspended) {
             nightQuietSuspended = false
+            OvernightSleepLogger.onUserOpenedApp(ctx)
         }
         if (visible) {
             scope.launch {
@@ -266,13 +267,7 @@ object SomaBiometricsEngine : SensorEventListener {
                 val now = System.currentTimeMillis()
                 val nowElapsed = SystemClock.elapsedRealtime()
 
-                // Morning failsafe: never stay suspended in night quiet mode after 10:00 AM
-                if (nightQuietSuspended && !OvernightSleepLogger.isNightHours()) {
-                    exitNightQuietMode(ctx)
-                    SomaEventLog.record(ctx, "Morning failsafe: resumed daytime Auto-Cardio")
-                }
-
-                // Watchdog: if HR sensor stalled in background while active, re-register (skip during night quiet mode)
+                // Watchdog: if HR sensor stalled in background while active, re-register (skip during sleep quiet mode)
                 val stallTimeoutMs = if (sensorsInBatchedMode) 45_000L else 30_000L
                 if (!nightQuietSuspended &&
                     s.phase == WorkoutPhase.IDLE &&
@@ -397,7 +392,6 @@ object SomaBiometricsEngine : SensorEventListener {
         }
 
         val zone2Threshold = (maxHr * 0.60f).roundToInt()
-        val strongZone2Threshold = (maxHr * 0.66f).roundToInt()
         val movingRecently = (lastSignificantMoveElapsedMs > 0L && sampleElapsedMs - lastSignificantMoveElapsedMs <= 30_000L) ||
             rollingAccelMag > 0.55
 

@@ -566,11 +566,11 @@ class SomaHealthDb(context: Context) : SQLiteOpenHelper(
             }
         }
         val watchNativeNights = clusters.mapNotNull { cl ->
-            if (cl.size < 3) return@mapNotNull null
+            if (cl.size < 5) return@mapNotNull null
             val startMs = cl.first().ts
             val endMs = cl.last().ts
             val durMin = ((endMs - startMs) / 60_000L).toInt()
-            if (durMin < 45) return@mapNotNull null
+            if (durMin < 90) return@mapNotNull null
             val hrSeries = cl.map { s ->
                 SleepHrPoint(
                     offsetMin = ((s.ts - startMs) / 60_000L).toInt().coerceAtLeast(0),

@@ -118,4 +118,27 @@ class DanceAndGestureTest {
         assertNotNull(resRandom)
         assertFalse("Expected random IMU noise NOT to match, got $resRandom", resRandom!!.matched)
     }
+
+    @Test
+    fun adaptiveSleepStepSentinelDetectsStillnessAndInstantWakeUp() {
+        OvernightSleepLogger.resetStepStateForTest()
+        val t0 = 1_000_000L
+        // Seed initial step counter
+        assertEquals(0, OvernightSleepLogger.recordStepCounterReading(1000f, t0))
+        assertTrue(OvernightSleepLogger.hasBeenStillForSleep(t0))
+
+        // Walk 30 steps in 30s -> no longer still, burst >= 25 wakes instantly
+        val burst = OvernightSleepLogger.recordStepCounterReading(1030f, t0 + 30_000L)
+        assertEquals(30, burst)
+        assertFalse(OvernightSleepLogger.hasBeenStillForSleep(t0 + 60_000L))
+
+        // After 21 minutes without steps -> eligible to enter sleep mode again
+        assertTrue(OvernightSleepLogger.hasBeenStillForSleep(t0 + 30_000L + 21 * 60_000L))
+
+        // Broad entry window: 21:00..12:59 true, afternoon desk work 14:00 false
+        assertTrue(OvernightSleepLogger.isSleepEntryHours(22))
+        assertTrue(OvernightSleepLogger.isSleepEntryHours(6))
+        assertTrue(OvernightSleepLogger.isSleepEntryHours(12))
+        assertFalse(OvernightSleepLogger.isSleepEntryHours(15))
+    }
 }

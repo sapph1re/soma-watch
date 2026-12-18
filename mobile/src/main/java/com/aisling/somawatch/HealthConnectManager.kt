@@ -272,7 +272,7 @@ object HealthConnectManager {
                 if (watchNights > 0) {
                     "[$ts] $permBadge • HC Sleep: 0$recentHrDiag • Watch: $watchNights night(s) ($watchSampleCount pts)$errSuffix"
                 } else {
-                    "[$ts] $permBadge • HC Sleep: 0$recentHrDiag • Watch pts: $watchSampleCount. Watch wakes every 15m tonight (22:00–10:00) to log HR+HRV.$errSuffix"
+                    "[$ts] $permBadge • HC Sleep: 0$recentHrDiag • Watch pts: $watchSampleCount. Watch logs HR+HRV every 15m automatically when asleep.$errSuffix"
                 }
             } else {
                 "[$ts] Synced ${sleepRecords.size} HC nights ($totalSleepHrSamples HR pts) + $watchSampleCount Watch pts • $permBadge$errSuffix"
