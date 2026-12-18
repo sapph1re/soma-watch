@@ -130,10 +130,28 @@ private object CompanionColors {
 class MobileMainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        MobileBiometricsStore.loadLastSummary(this)?.let {
-            SomaMobileState.setLastBioSummary(it)
-        }
         val db = SomaHealthDb.get(this)
+        val cachedBio = MobileBiometricsStore.loadLastSummary(this)
+        if (cachedBio != null) {
+            // If cached summary is from an earlier calendar day, immediately roll over 7d load from local SQLite
+            // (and live `/soma/request_weekly_sync` will also reconcile with the watch right away!).
+            val dayFmt = SimpleDateFormat("yyyy-MM-dd", Locale.US)
+            val isStaleDay = cachedBio.timestamp > 0L &&
+                dayFmt.format(Date(cachedBio.timestamp)) != dayFmt.format(Date())
+            if (isStaleDay) {
+                val rolling = db.computeRolling7dFromWorkouts()
+                val refreshed = MobileBiometricsStore.updateRollingWeeklyTotals(
+                    context = this,
+                    weeklyZ2Min = rolling.z2Min,
+                    weeklyZ3Min = rolling.z3Min,
+                    weeklyVigMin = rolling.vigMin,
+                    weeklyCardioLoadMin = rolling.loadMin
+                )
+                SomaMobileState.setLastBioSummary(refreshed)
+            } else {
+                SomaMobileState.setLastBioSummary(cachedBio)
+            }
+        }
         SomaMobileState.refreshFromDb(db)
         setContent {
             MaterialTheme(colorScheme = darkColorScheme()) {
@@ -271,6 +289,7 @@ fun SomaCompanionScreen() {
     LaunchedEffect(Unit) {
         refreshConnectedWatch(context)
         requestWatchGestureState(context)
+        requestWatchWeeklySync(context)
     }
 
     fun triggerHealthConnectSync() {
@@ -363,7 +382,12 @@ fun SomaCompanionScreen() {
         onOpenHealthConnectSettings = {
             runCatching { context.startActivity(HealthConnectManager.createHealthConnectSettingsIntent()) }
         },
-        onRefreshWatch = { scope.launch { refreshConnectedWatch(context) } },
+        onRefreshWatch = {
+            scope.launch {
+                refreshConnectedWatch(context)
+                requestWatchWeeklySync(context)
+            }
+        },
         onPingWatch = { scope.launch { pingWatch(context) } },
         mapPackInfo = mapPackInfo,
         mapStyle = mapStyle,
@@ -1629,6 +1653,17 @@ private suspend fun pushGestureConfigToWatch(context: Context, cfg: MobileGestur
                 .await()
         }
         SomaMobileState.recordWatchMessage("Synced ${cfg.gestures.size} custom gesture(s) to Galaxy Watch 8")
+    }
+}
+
+private suspend fun requestWatchWeeklySync(context: Context) {
+    runCatching {
+        val nodes = Wearable.getNodeClient(context).connectedNodes.await()
+        nodes.forEach { node ->
+            Wearable.getMessageClient(context)
+                .sendMessage(node.id, "/soma/request_weekly_sync", "sync".toByteArray(Charsets.UTF_8))
+                .await()
+        }
     }
 }
 

@@ -391,6 +391,39 @@ class SomaHealthDb(context: Context) : SQLiteOpenHelper(
         return out
     }
 
+    /**
+     * Recomputes rolling 7-day Blueprint Load directly from recorded SQLite workouts
+     * (rolling 7 calendar days including today) so the phone never displays a stale
+     * pre-rollover snapshot even while offline from the watch!
+     */
+    fun computeRolling7dFromWorkouts(): QuadrupleInt {
+        val cal = java.util.Calendar.getInstance().apply {
+            set(java.util.Calendar.HOUR_OF_DAY, 0)
+            set(java.util.Calendar.MINUTE, 0)
+            set(java.util.Calendar.SECOND, 0)
+            set(java.util.Calendar.MILLISECOND, 0)
+            add(java.util.Calendar.DAY_OF_YEAR, -6)
+        }
+        val cutoffMs = cal.timeInMillis
+        var z2Sec = 0L
+        var z3Sec = 0L
+        var vigSec = 0L
+        readableDatabase.rawQuery(
+            "SELECT COALESCE(SUM(z2_sec),0), COALESCE(SUM(z3_sec),0), COALESCE(SUM(vig_sec),0) FROM workouts WHERE timestamp >= ?",
+            arrayOf(cutoffMs.toString())
+        ).use { c ->
+            if (c.moveToFirst()) {
+                z2Sec = c.getLong(0)
+                z3Sec = c.getLong(1)
+                vigSec = c.getLong(2)
+            }
+        }
+        val loadMin = MobileBiometricsStore.computeCardioLoadMinutes(z2Sec, z3Sec, vigSec)
+        return QuadrupleInt((z2Sec / 60L).toInt(), (z3Sec / 60L).toInt(), (vigSec / 60L).toInt(), loadMin)
+    }
+
+    data class QuadrupleInt(val z2Min: Int, val z3Min: Int, val vigMin: Int, val loadMin: Int)
+
     fun loadDailyHrvTrend(limit: Int = 30): List<DailyHrvPoint> {
         val out = mutableListOf<DailyHrvPoint>()
         readableDatabase.rawQuery(

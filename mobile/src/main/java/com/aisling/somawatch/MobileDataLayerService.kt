@@ -126,6 +126,12 @@ class MobileDataLayerService : WearableListenerService() {
                     )
                 }
             }
+            "/soma/weekly_sync" -> {
+                val updated = MobileBiometricsStore.applyWeeklySyncPayload(this, payload)
+                if (updated != null) {
+                    SomaMobileState.setLastBioSummary(updated)
+                }
+            }
             "/soma/telemetry_sample" -> {
                 runCatching {
                     val j = org.json.JSONObject(payload)

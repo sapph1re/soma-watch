@@ -58,7 +58,8 @@ object OvernightSleepLogger {
 
     fun isNightHours(): Boolean {
         val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
-        return hour >= 22 || hour < 10
+        // 22:00..09:00 so morning runs at 09:00–10:00 never collide with night quiet mode!
+        return hour >= 22 || hour < 9
     }
 
     fun startIfNeeded(context: Context) {

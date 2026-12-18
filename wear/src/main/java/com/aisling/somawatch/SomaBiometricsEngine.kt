@@ -205,13 +205,20 @@ object SomaBiometricsEngine : SensorEventListener {
             nightQuietSuspended = false
         }
         if (visible) {
-            scope.launch { OvernightSleepLogger.flushPendingQueue(ctx) }
+            scope.launch {
+                OvernightSleepLogger.flushPendingQueue(ctx)
+                syncWeeklyTotalsToPhone(ctx)
+            }
         }
         if (_state.value.phase != WorkoutPhase.IDLE) return
         if (visible) {
             startPassiveMonitoring(ctx, batched = false)
         } else if (SomaMonitorService.isRunning || SomaBiometricsStore.isAutoDetectEnabled(ctx)) {
-            startPassiveMonitoring(ctx, batched = true)
+            // If user is already in Zone 2+ warming up toward Auto-Start, do NOT tear down
+            // and re-register the HR sensor when the watch face minimizes!
+            if (effortStartElapsedMs == 0L) {
+                startPassiveMonitoring(ctx, batched = true)
+            }
         }
     }
 
@@ -401,10 +408,10 @@ object SomaBiometricsEngine : SensorEventListener {
             lastEffortSeenElapsedMs = sampleElapsedMs
 
             val sustainedSec = ((sampleElapsedMs - effortStartElapsedMs) / 1000L).toInt()
-            // Require real movement unless HR is unmistakably vigorous (>=145, e.g. stationary bike),
-            // preventing resting optical PPG 2x harmonic locks (120–130 bpm on couch) from falsely starting cardio!
-            val shouldTrigger = (sustainedSec >= 90 && (movingRecently || hr >= 145)) ||
-                (sustainedSec >= 60 && hr >= strongZone2Threshold && movingRecently)
+            // Fast 45s Auto-Start when actively moving in Zone 2+ (beats Wear OS return-to-clock timeout!),
+            // or 75s if unmistakably vigorous (>=145 bpm on stationary bike/rower) without arm swing.
+            val shouldTrigger = (sustainedSec >= 45 && movingRecently) ||
+                (sustainedSec >= 75 && hr >= 145)
             val nowWallMs = System.currentTimeMillis()
             if (shouldTrigger && nowWallMs - lastAutoSuggestMs > 8 * 60 * 1000L) {
                 lastAutoSuggestMs = nowWallMs
@@ -758,15 +765,16 @@ object SomaBiometricsEngine : SensorEventListener {
         var registeredAny = false
 
         val allSensors = sm.getSensorList(Sensor.TYPE_ALL)
-        val wakeUpHr = sm.getSensorList(Sensor.TYPE_HEART_RATE).firstOrNull { it.isWakeUpSensor }
         val defaultHr = sm.getDefaultSensor(Sensor.TYPE_HEART_RATE)
-        val hrSensor = if (batched && wakeUpHr != null) wakeUpHr else (defaultHr ?: wakeUpHr)
+        val wakeUpHr = sm.getSensorList(Sensor.TYPE_HEART_RATE).firstOrNull { it.isWakeUpSensor }
+        // IMPORTANT (Galaxy Watch 8 / Wear OS 6): `Samsung HR Batch Sensor (wakeup=true)` with
+        // 10s FIFO latency stalls silently for >45s in background, breaking Auto-Start on the watch face!
+        // Always prefer `defaultHr` (Samsung HR None Wakeup Sensor) which streams reliably at 1 Hz.
+        val hrSensor = defaultHr ?: wakeUpHr
 
         if (hrSensor != null) {
             val ok = if (batched) {
-                // Hardware FIFO batching (10s max report latency) lets wake-up HR sensor pull CPU out of Doze
-                // on the watch face without holding a battery-draining permanent WakeLock!
-                sm.registerListener(this, hrSensor, SensorManager.SENSOR_DELAY_NORMAL, 10_000_000, mainHandler)
+                sm.registerListener(this, hrSensor, SensorManager.SENSOR_DELAY_NORMAL, mainHandler)
             } else {
                 sm.registerListener(this, hrSensor, SensorManager.SENSOR_DELAY_FASTEST, mainHandler)
             }
@@ -1259,6 +1267,35 @@ object SomaBiometricsEngine : SensorEventListener {
                 ctx,
                 ComponentName(ctx, CardioRingComplicationService::class.java)
             ).requestUpdateAll()
+        }
+    }
+
+    fun syncWeeklyTotalsToPhone(ctx: Context) {
+        val appCtx = ctx.applicationContext
+        val w = SomaBiometricsStore.load(appCtx)
+        _state.update { it.copy(weekly = w) }
+        scope.launch {
+            runCatching {
+                val json = JSONObject().apply {
+                    put("timestamp", System.currentTimeMillis())
+                    put("weeklyZ2Min", w.zone2Minutes)
+                    put("weeklyZ3Min", w.zone3Minutes)
+                    put("weeklyZ2Goal", w.zone2GoalMin)
+                    put("weeklyVigMin", w.vigorousMinutes)
+                    put("weeklyVigGoal", w.vigorousGoalMin)
+                    put("weeklyCardioLoadMin", w.cardioLoadMinutes)
+                    put("weeklyCardioLoadGoal", w.cardioLoadGoalMin)
+                }
+                val nodes = Wearable.getNodeClient(appCtx).connectedNodes.await()
+                nodes.forEach { node ->
+                    Wearable.getMessageClient(appCtx)
+                        .sendMessage(
+                            node.id,
+                            "/soma/weekly_sync",
+                            json.toString().toByteArray(Charsets.UTF_8)
+                        ).await()
+                }
+            }
         }
     }
 

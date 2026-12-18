@@ -52,6 +52,9 @@ class WearDataLayerService : WearableListenerService() {
                     OvernightSleepLogger.syncFullHistoryToPhone(applicationContext)
                 }
             }
+            "/soma/request_weekly_sync" -> {
+                SomaBiometricsEngine.syncWeeklyTotalsToPhone(applicationContext)
+            }
             "/soma/gestures_config" -> {
                 SomaGestureEngine.applyConfigFromPhone(applicationContext, payload)
                 vibrate(60)

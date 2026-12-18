@@ -90,6 +90,64 @@ object MobileBiometricsStore {
         return saveWorkoutSummary(context, raw)
     }
 
+    /**
+     * Updates ONLY the rolling 7-day Blueprint Load totals (e.g. from live `/soma/weekly_sync`
+     * or local SQLite 7-day rollover) while preserving the latest workout's duration/HR details.
+     */
+    fun updateRollingWeeklyTotals(
+        context: Context,
+        weeklyZ2Min: Int,
+        weeklyZ3Min: Int,
+        weeklyVigMin: Int,
+        weeklyCardioLoadMin: Int,
+        weeklyZ2Goal: Int? = null,
+        weeklyVigGoal: Int? = null,
+        weeklyCardioLoadGoal: Int? = null
+    ): SyncedBiometricsSummary {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val existingRaw = prefs.getString("last_summary_json", null)
+        val goals = loadGoals(context)
+        val j = runCatching { if (existingRaw != null) JSONObject(existingRaw) else JSONObject() }
+            .getOrDefault(JSONObject())
+        val z2Goal = weeklyZ2Goal ?: j.optInt("weeklyZ2Goal", goals.second)
+        val vigGoal = weeklyVigGoal ?: j.optInt("weeklyVigGoal", goals.third)
+        val loadGoal = weeklyCardioLoadGoal ?: (z2Goal + vigGoal * 2)
+        j.put("weeklyZ2Min", weeklyZ2Min)
+        j.put("weeklyZ3Min", weeklyZ3Min)
+        j.put("weeklyVigMin", weeklyVigMin)
+        j.put("weeklyCardioLoadMin", weeklyCardioLoadMin)
+        j.put("weeklyZ2Goal", z2Goal)
+        j.put("weeklyVigGoal", vigGoal)
+        j.put("weeklyCardioLoadGoal", loadGoal)
+        j.put("weeklySyncedAt", System.currentTimeMillis())
+        prefs.edit().putString("last_summary_json", j.toString()).apply()
+        return saveWorkoutSummary(context, j.toString()) ?: SyncedBiometricsSummary(
+            weeklyZ2Min = weeklyZ2Min,
+            weeklyZ3Min = weeklyZ3Min,
+            weeklyZ2Goal = z2Goal,
+            weeklyVigMin = weeklyVigMin,
+            weeklyVigGoal = vigGoal,
+            weeklyCardioLoadMin = weeklyCardioLoadMin,
+            weeklyCardioLoadGoal = loadGoal
+        )
+    }
+
+    fun applyWeeklySyncPayload(context: Context, jsonStr: String): SyncedBiometricsSummary? {
+        return runCatching {
+            val j = JSONObject(jsonStr)
+            updateRollingWeeklyTotals(
+                context = context,
+                weeklyZ2Min = j.optInt("weeklyZ2Min", 0),
+                weeklyZ3Min = j.optInt("weeklyZ3Min", 0),
+                weeklyVigMin = j.optInt("weeklyVigMin", 0),
+                weeklyCardioLoadMin = j.optInt("weeklyCardioLoadMin", 0),
+                weeklyZ2Goal = j.optInt("weeklyZ2Goal", 150),
+                weeklyVigGoal = j.optInt("weeklyVigGoal", 75),
+                weeklyCardioLoadGoal = j.optInt("weeklyCardioLoadGoal", 300)
+            )
+        }.getOrNull()
+    }
+
     fun saveGoals(context: Context, maxHr: Int, z2Goal: Int, vigGoal: Int, noiseDb: Int = 85) {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .edit()

@@ -221,6 +221,9 @@ private fun requiredHrPermissions(): Array<String> {
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
         perms.add(Manifest.permission.ACTIVITY_RECOGNITION)
     }
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        perms.add(Manifest.permission.POST_NOTIFICATIONS)
+    }
     return perms.toTypedArray()
 }
 
@@ -287,9 +290,11 @@ fun SomaRootScreen() {
         }
     }
 
-    // Keep screen ON and non-minimizing during active Workout, HRR Recovery, or Gesture Lab recording/testing!
+    // Keep screen ON and non-minimizing during active Workout, HRR Recovery, Zone 2+ Auto-Start warm-up,
+    // or Gesture Lab recording/testing so Wear OS never kicks you to the watch face right before Auto-Start fires!
     val keepAwake = bio.phase == WorkoutPhase.ACTIVE ||
         bio.phase == WorkoutPhase.HRR_RECOVERY ||
+        (bio.phase == WorkoutPhase.IDLE && bio.autoDetectEnabled && bio.currentZone >= 2) ||
         (showGestureLab && (gestureState.recordingGestureId != null || gestureState.isTestModeActive))
     DisposableEffect(keepAwake) {
         if (keepAwake) {
