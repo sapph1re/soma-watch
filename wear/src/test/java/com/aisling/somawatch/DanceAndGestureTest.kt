@@ -14,27 +14,45 @@ import kotlin.math.sin
 class DanceAndGestureTest {
 
     @Test
-    fun danceClassifierDetects174BpmDrumAndBassAndRejectsStreetNoise() {
+    fun danceClassifierDetects174BpmDrumAndBass128BpmHouseAndNeverSticksAt188OnSmoothDrone() {
         val sr = 8000
-        val durSec = 2.2
+        val durSec = 3.5
         val n = (sr * durSec).roundToInt()
 
-        // 1. Synthetic 174 BPM DnB club audio (65 Hz sub-bass + punchy rhythmic kick every 60/174 = 0.3448s)
-        val beatPeriodSec = 60.0 / 174.0
-        val dnb = ShortArray(n) { i ->
-            val t = i.toDouble() / sr
-            val phaseInBeat = t % beatPeriodSec
-            val kickEnv = exp(-phaseInBeat * 18.0)
-            val sample = (sin(2.0 * PI * 68.0 * t) * 14000.0 * kickEnv) +
-                (sin(2.0 * PI * 110.0 * t) * 3200.0 * kickEnv)
-            sample.roundToInt().coerceIn(-32767, 32767).toShort()
+        fun synthBeat(bpm: Double): ShortArray {
+            val beatPeriodSec = 60.0 / bpm
+            return ShortArray(n) { i ->
+                val t = i.toDouble() / sr
+                val phaseInBeat = t % beatPeriodSec
+                val kickEnv = exp(-phaseInBeat * 22.0)
+                val sample = (sin(2.0 * PI * 68.0 * t) * 14000.0 * kickEnv) +
+                    (sin(2.0 * PI * 115.0 * t) * 3200.0 * kickEnv)
+                sample.roundToInt().coerceIn(-32767, 32767).toShort()
+            }
         }
-        val dnbRes = DanceActivityClassifier.analyzePcm(dnb, n, sr)
+
+        // 1. Synthetic 174 BPM DnB
+        val dnbRes = DanceActivityClassifier.analyzePcm(synthBeat(174.0), n, sr)
         assertTrue("Expected DnB audio to classify as dance floor, got $dnbRes", dnbRes.isMusicDanceFloor)
         assertNotNull("Expected beat BPM detection for 174 BPM DnB", dnbRes.detectedBpm)
-        assertTrue("Expected detected BPM near 174, got ${dnbRes.detectedBpm}", dnbRes.detectedBpm!! in 160..186)
+        assertTrue("Expected detected BPM near 174, got ${dnbRes.detectedBpm}", dnbRes.detectedBpm!! in 168..180)
 
-        // 2. Synthetic wideband street/wind noise (loudish, aperiodic)
+        // 2. Synthetic 128 BPM House/Techno
+        val houseRes = DanceActivityClassifier.analyzePcm(synthBeat(128.0), n, sr)
+        assertTrue("Expected 128 BPM House to classify as dance floor, got $houseRes", houseRes.isMusicDanceFloor)
+        assertNotNull("Expected beat BPM detection for 128 BPM House", houseRes.detectedBpm)
+        assertTrue("Expected detected BPM near 128, got ${houseRes.detectedBpm}", houseRes.detectedBpm!! in 122..134)
+
+        // 3. Smooth un-rhythmic bass drone MUST NOT falsely lock onto 188 BPM edge!
+        val drone = ShortArray(n) { i ->
+            val t = i.toDouble() / sr
+            val slowSwell = 0.75 + 0.25 * sin(2.0 * PI * 0.4 * t)
+            (sin(2.0 * PI * 70.0 * t) * 12000.0 * slowSwell).roundToInt().coerceIn(-32767, 32767).toShort()
+        }
+        val droneRes = DanceActivityClassifier.analyzePcm(drone, n, sr)
+        assertTrue("Smooth bass drone must NOT false-lock onto 188 BPM, got ${droneRes.detectedBpm}", droneRes.detectedBpm != 188)
+
+        // 4. Synthetic wideband street/wind noise
         val rng = Random(42)
         val street = ShortArray(n) {
             ((rng.nextGaussian() * 1400.0)).roundToInt().coerceIn(-32767, 32767).toShort()

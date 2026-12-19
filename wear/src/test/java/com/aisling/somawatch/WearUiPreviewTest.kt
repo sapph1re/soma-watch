@@ -85,15 +85,27 @@ class WearUiPreviewTest {
         composeRule.mainClock.autoAdvance = false
         composeRule.setContent {
             MaterialTheme {
-                ActiveWorkoutScreen(
-                    bio = sampleBio,
-                    onOpenMap = {},
-                    onStartHrr = {},
-                    onStopNow = {}
-                )
+                ActiveWorkoutScreen(bio = sampleBio)
             }
         }
         saveRoundPreview("wear_active_workout.png")
+    }
+
+    @Test
+    fun renderWorkoutControlsPage() {
+        composeRule.mainClock.autoAdvance = false
+        composeRule.setContent {
+            MaterialTheme {
+                WorkoutControlsPage(
+                    bio = sampleBio.copy(activityType = CardioActivityType.DANCE),
+                    onSwitchActivity = {},
+                    onStartHrr = {},
+                    onToggleLock = {},
+                    onRequestFinish = {}
+                )
+            }
+        }
+        saveRoundPreview("wear_workout_controls.png")
     }
 
     @Test
@@ -173,13 +185,33 @@ class WearUiPreviewTest {
                         detectedMusicBpm = 174
                     ),
                     noise = NoiseUiState(currentDb = 96, peakDbToday = 102, thresholdDb = 85, isMonitoring = true),
-                    onSwitchToRunView = {},
-                    onStartHrr = {},
-                    onStopNow = {}
+                    isAmbient = false,
+                    previewPhaseOverride = 0.15f // Primary systolic peak flare!
                 )
             }
         }
         saveRoundPreview("wear_dance_mode.png")
+    }
+
+    @Test
+    fun renderDanceModeAmbientScreen() {
+        composeRule.mainClock.autoAdvance = false
+        composeRule.setContent {
+            MaterialTheme {
+                DanceModeScreen(
+                    bio = sampleBio.copy(
+                        currentHr = 154,
+                        currentZone = 4,
+                        elapsedSeconds = 42 * 60 + 15,
+                        activityType = CardioActivityType.DANCE,
+                        sessionLiveDb = 96
+                    ),
+                    noise = NoiseUiState(currentDb = 96, peakDbToday = 102, thresholdDb = 85, isMonitoring = true),
+                    isAmbient = true
+                )
+            }
+        }
+        saveRoundPreview("wear_dance_ambient.png")
     }
 
     @Test

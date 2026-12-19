@@ -113,6 +113,7 @@ object SomaBiometricsEngine : SensorEventListener {
     private var passiveJob: Job? = null
     private var manualActivityOverride: Boolean = false
     private var consecutiveMusicHits: Int = 0
+    private var consecutiveBpmMisses: Int = 0
     private var sessionDbSum: Long = 0L
     private var sessionDbCount: Int = 0
     private var loggedRawSampleCount = 0
@@ -521,6 +522,7 @@ object SomaBiometricsEngine : SensorEventListener {
         continuousHrrTracker.reset()
         manualActivityOverride = !autoStarted && initialActivityType == CardioActivityType.DANCE
         consecutiveMusicHits = 0
+        consecutiveBpmMisses = 0
         sessionDbSum = 0L
         sessionDbCount = 0
 
@@ -627,12 +629,22 @@ object SomaBiometricsEngine : SensorEventListener {
                     val shouldAutoDance = !manualActivityOverride &&
                         _state.value.activityType == CardioActivityType.RUN &&
                         consecutiveMusicHits >= 2
+                    if (res.detectedBpm != null) {
+                        consecutiveBpmMisses = 0
+                    } else {
+                        consecutiveBpmMisses++
+                    }
+                    val nextBpm = when {
+                        res.detectedBpm != null -> res.detectedBpm
+                        consecutiveBpmMisses >= 2 -> null // Clear stale BPM so old tempo never sticks!
+                        else -> _state.value.detectedMusicBpm
+                    }
                     _state.update { cur ->
                         cur.copy(
                             sessionLiveDb = res.dbSpl,
                             sessionAvgDb = avgDb,
                             sessionPeakDb = peakDb,
-                            detectedMusicBpm = res.detectedBpm ?: cur.detectedMusicBpm,
+                            detectedMusicBpm = nextBpm,
                             activityType = if (shouldAutoDance) CardioActivityType.DANCE else cur.activityType
                         )
                     }

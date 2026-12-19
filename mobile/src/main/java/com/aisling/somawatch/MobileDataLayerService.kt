@@ -23,6 +23,21 @@ class MobileDataLayerService : WearableListenerService() {
         val payload = String(messageEvent.data, Charsets.UTF_8)
         Log.i(TAG, "Message from watch on ${messageEvent.path}: $payload")
 
+        when {
+            messageEvent.path.startsWith("/soma/dance_debug_wav/") -> {
+                runCatching {
+                    val fileName = messageEvent.path.removePrefix("/soma/dance_debug_wav/")
+                        .replace(Regex("[^a-zA-Z0-9._-]"), "_")
+                        .ifBlank { "dance_${System.currentTimeMillis()}.wav" }
+                    val dir = File(getExternalFilesDir(null) ?: filesDir, "dance_debug").apply { mkdirs() }
+                    File(dir, fileName).writeBytes(messageEvent.data)
+                    dir.listFiles()?.sortedByDescending { it.lastModified() }?.drop(20)?.forEach { it.delete() }
+                    SomaMobileState.recordWatchMessage("Saved Dance debug audio: $fileName (${messageEvent.data.size / 1024} KB)")
+                }
+                return
+            }
+        }
+
         when (messageEvent.path) {
             "/soma/ping", "/soma/pong" -> {
                 SomaMobileState.recordWatchMessage(payload)

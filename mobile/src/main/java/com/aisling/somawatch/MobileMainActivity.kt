@@ -237,6 +237,12 @@ fun SomaCompanionScreen() {
     var mapStyle by remember { mutableStateOf(mapPackInfo?.style ?: "voyager") }
     var mapSyncStatus by remember { mutableStateOf("") }
     var isSyncingMap by remember { mutableStateOf(false) }
+    var danceAudioDebug by remember {
+        mutableStateOf(
+            context.getSharedPreferences("soma_mobile_prefs", Context.MODE_PRIVATE)
+                .getBoolean("dance_audio_debug", false)
+        )
+    }
 
     fun launchOfflineMapSync() {
         if (isSyncingMap) return
@@ -389,6 +395,13 @@ fun SomaCompanionScreen() {
             }
         },
         onPingWatch = { scope.launch { pingWatch(context) } },
+        danceAudioDebug = danceAudioDebug,
+        onToggleDanceAudioDebug = { enabled ->
+            danceAudioDebug = enabled
+            context.getSharedPreferences("soma_mobile_prefs", Context.MODE_PRIVATE)
+                .edit().putBoolean("dance_audio_debug", enabled).apply()
+            scope.launch { pushDanceAudioDebugToggle(context, enabled) }
+        },
         mapPackInfo = mapPackInfo,
         mapStyle = mapStyle,
         onMapStyleChange = { mapStyle = it },
@@ -501,6 +514,8 @@ fun SomaCompanionScaffold(
     onOpenHealthConnectSettings: () -> Unit = {},
     onRefreshWatch: () -> Unit = {},
     onPingWatch: () -> Unit = {},
+    danceAudioDebug: Boolean = false,
+    onToggleDanceAudioDebug: (Boolean) -> Unit = {},
     mapPackInfo: OfflineMapPackInfo? = null,
     mapStyle: String = "voyager",
     onMapStyleChange: (String) -> Unit = {},
@@ -703,6 +718,8 @@ fun SomaCompanionScaffold(
                     onRefreshGestures = onRefreshGestures,
                     onRefreshWatch = onRefreshWatch,
                     onPingWatch = onPingWatch,
+                    danceAudioDebug = danceAudioDebug,
+                    onToggleDanceAudioDebug = onToggleDanceAudioDebug,
                     mapPackInfo = mapPackInfo,
                     mapStyle = mapStyle,
                     onMapStyleChange = onMapStyleChange,
@@ -1168,6 +1185,8 @@ private fun StudioTabContent(
     onRefreshGestures: () -> Unit,
     onRefreshWatch: () -> Unit,
     onPingWatch: () -> Unit,
+    danceAudioDebug: Boolean,
+    onToggleDanceAudioDebug: (Boolean) -> Unit,
     mapPackInfo: OfflineMapPackInfo?,
     mapStyle: String,
     onMapStyleChange: (String) -> Unit,
@@ -1285,6 +1304,28 @@ private fun StudioTabContent(
                         }
                     }
                 }
+            }
+
+            // Optional Dance Audio Debug WAV capture toggle (developer setting)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Dance Audio Debug (3.5s WAV)",
+                        color = CompanionColors.TextPrimary,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = "Save short club mic clips during Dance for BPM tuning",
+                        color = CompanionColors.TextMuted,
+                        fontSize = 10.sp
+                    )
+                }
+                Switch(checked = danceAudioDebug, onCheckedChange = onToggleDanceAudioDebug)
             }
         }
     }
@@ -1675,6 +1716,18 @@ private suspend fun requestWatchGestureState(context: Context) {
                 .sendMessage(node.id, "/soma/gestures_request_state", "req".toByteArray(Charsets.UTF_8))
                 .await()
         }
+    }
+}
+
+private suspend fun pushDanceAudioDebugToggle(context: Context, enabled: Boolean) {
+    runCatching {
+        val nodes = Wearable.getNodeClient(context).connectedNodes.await()
+        nodes.forEach { node ->
+            Wearable.getMessageClient(context)
+                .sendMessage(node.id, "/soma/dance_debug_toggle", enabled.toString().toByteArray(Charsets.UTF_8))
+                .await()
+        }
+        SomaMobileState.recordWatchMessage("Dance Audio Debug WAV: ${if (enabled) "ON" else "OFF"}")
     }
 }
 

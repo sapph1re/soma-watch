@@ -88,6 +88,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import androidx.wear.ambient.AmbientLifecycleObserver
 import androidx.wear.compose.foundation.lazy.AutoCenteringParams
 import androidx.wear.compose.foundation.lazy.ScalingLazyColumn
 import androidx.wear.compose.foundation.lazy.rememberScalingLazyListState
@@ -158,16 +159,39 @@ private fun zoneLabel(zone: Int): String = when (zone) {
 
 class WearMainActivity : ComponentActivity() {
     private var lastAutoOtaCheckMs = 0L
+    private var isAmbientState = mutableStateOf(false)
+    private var ambientBurnInTick = mutableStateOf(0)
+
+    private val ambientCallback = object : AmbientLifecycleObserver.AmbientLifecycleCallback {
+        override fun onEnterAmbient(ambientDetails: AmbientLifecycleObserver.AmbientDetails) {
+            isAmbientState.value = true
+            ambientBurnInTick.value += 1
+        }
+
+        override fun onExitAmbient() {
+            isAmbientState.value = false
+        }
+
+        override fun onUpdateAmbient() {
+            ambientBurnInTick.value += 1
+        }
+    }
+
+    private val ambientObserver by lazy { AmbientLifecycleObserver(this, ambientCallback) }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        lifecycle.addObserver(ambientObserver)
         SomaBiometricsEngine.init(this)
         SomaNoiseMonitor.init(this)
         SomaWearState.refreshPendingAudio(this)
         handleUpdateIntent(intent)
         setContent {
             MaterialTheme {
-                SomaRootScreen()
+                SomaRootScreen(
+                    isAmbient = isAmbientState.value,
+                    ambientBurnInTick = ambientBurnInTick.value
+                )
             }
         }
     }
@@ -244,7 +268,7 @@ private fun hasHrPermission(context: Context): Boolean {
 }
 
 @Composable
-fun SomaRootScreen() {
+fun SomaRootScreen(isAmbient: Boolean = false, ambientBurnInTick: Int = 0) {
     val context = LocalContext.current
     val activity = context as? Activity
     val scope = rememberCoroutineScope()
@@ -501,34 +525,22 @@ fun SomaRootScreen() {
                 )
             }
 
-            bio.phase == WorkoutPhase.ACTIVE && bio.activityType == CardioActivityType.DANCE -> {
-                DanceModeScreen(
+            bio.phase == WorkoutPhase.ACTIVE -> {
+                ActiveWorkoutPagerScreen(
                     bio = bio,
                     noise = noise,
-                    onSwitchToRunView = {
-                        SomaBiometricsEngine.setActivityType(CardioActivityType.RUN, manual = true)
-                    },
-                    onStartHrr = { SomaBiometricsEngine.beginHrrRecovery(context) },
-                    onStopNow = {
-                        triggerVibration(context, 110)
-                        SomaBiometricsEngine.finishWorkoutNow(context)
-                    }
-                )
-            }
-
-            bio.phase == WorkoutPhase.ACTIVE -> {
-                ActiveWorkoutScreen(
-                    bio = bio,
-                    onOpenMap = { openOfflineMap() },
-                    onSwitchToDance = {
+                    isAmbient = isAmbient,
+                    ambientBurnInTick = ambientBurnInTick,
+                    onSwitchActivity = {
                         triggerVibration(context, 45)
-                        SomaBiometricsEngine.setActivityType(CardioActivityType.DANCE, manual = true)
+                        SomaBiometricsEngine.toggleActivityType(context)
                     },
                     onStartHrr = { SomaBiometricsEngine.beginHrrRecovery(context) },
                     onStopNow = {
                         triggerVibration(context, 110)
                         SomaBiometricsEngine.finishWorkoutNow(context)
-                    }
+                    },
+                    onUnlockHaptic = { triggerVibration(context, 65) }
                 )
             }
 
@@ -1636,10 +1648,8 @@ private fun rememberCurrentClockText(tickKey: Any?): String {
 @Composable
 internal fun ActiveWorkoutScreen(
     bio: BiometricsUiState,
-    onOpenMap: () -> Unit,
-    onSwitchToDance: () -> Unit = {},
-    onStartHrr: () -> Unit,
-    onStopNow: () -> Unit
+    isAmbient: Boolean = false,
+    isTouchLocked: Boolean = false
 ) {
     val activeZoneColor by animateColorAsState(
         targetValue = zoneColor(bio.currentZone),
@@ -1661,7 +1671,7 @@ internal fun ActiveWorkoutScreen(
             .background(SomaColors.Background),
         contentAlignment = Alignment.Center
     ) {
-        // Outer Zone-Colored Bezel Ring
+        // Outer Zone-Colored Bezel Ring (dim hairline in Ambient mode so burn-in safe)
         CircularProgressIndicator(
             progress = hrFraction,
             modifier = Modifier
@@ -1669,37 +1679,41 @@ internal fun ActiveWorkoutScreen(
                 .padding(3.dp),
             startAngle = 270f,
             endAngle = 270f,
-            indicatorColor = activeZoneColor,
-            trackColor = Color(0xFF151C28),
-            strokeWidth = 4.dp
+            indicatorColor = if (isAmbient) activeZoneColor.copy(alpha = 0.32f) else activeZoneColor,
+            trackColor = if (isAmbient) Color.Transparent else Color(0xFF151C28),
+            strokeWidth = if (isAmbient) 2.5.dp else 4.dp
         )
 
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(top = 10.dp, bottom = 24.dp, start = 16.dp, end = 16.dp),
+                .padding(top = 13.dp, bottom = 17.dp, start = 16.dp, end = 16.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.SpaceBetween
         ) {
             // Top: Crisp Watch Clock + Large Run Timer
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Text(
-                    text = if (bio.wasAutoStarted) "$clockText • AUTO" else clockText,
-                    color = SomaColors.TextSecondary,
-                    fontSize = 14.sp,
+                    text = when {
+                        isTouchLocked -> "LOCKED • HOLD"
+                        bio.wasAutoStarted -> "$clockText • AUTO"
+                        else -> clockText
+                    },
+                    color = if (isTouchLocked) SomaColors.Amber else SomaColors.TextSecondary.copy(alpha = if (isAmbient) 0.5f else 1f),
+                    fontSize = 13.sp,
                     fontWeight = FontWeight.Normal,
                     style = TextStyle(fontFeatureSettings = "tnum")
                 )
                 Text(
                     text = formatDuration(bio.elapsedSeconds),
-                    color = SomaColors.TextPrimary,
+                    color = SomaColors.TextPrimary.copy(alpha = if (isAmbient) 0.6f else 1f),
                     fontSize = 23.sp,
                     fontWeight = FontWeight.Medium,
                     style = TextStyle(fontFeatureSettings = "tnum")
                 )
             }
 
-            // Middle: Giant Open-Weight BPM + Zone + Color-coded HRV + 3 Circular Zone Rings
+            // Middle: Giant Open-Weight BPM + Zone + Color-coded HRV + Generous 54dp Zone Rings
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 modifier = Modifier.fillMaxWidth(),
@@ -1711,8 +1725,8 @@ internal fun ActiveWorkoutScreen(
                 ) {
                     Text(
                         text = if (bio.currentHr > 0) "${bio.currentHr}" else "--",
-                        color = SomaColors.TextPrimary,
-                        fontSize = 48.sp,
+                        color = SomaColors.TextPrimary.copy(alpha = if (isAmbient) 0.58f else 1f),
+                        fontSize = 54.sp,
                         fontWeight = FontWeight.Medium,
                         style = TextStyle(fontFeatureSettings = "tnum")
                     )
@@ -1720,13 +1734,13 @@ internal fun ActiveWorkoutScreen(
                     Column(horizontalAlignment = Alignment.Start) {
                         Text(
                             text = if (bio.currentZone in 1..5) "Z${bio.currentZone}" else "BPM",
-                            color = activeZoneColor,
-                            fontSize = 18.sp,
+                            color = activeZoneColor.copy(alpha = if (isAmbient) 0.55f else 1f),
+                            fontSize = 19.sp,
                             fontWeight = FontWeight.SemiBold
                         )
                         Text(
                             text = bio.currentHrvMs?.let { "${it}ms" } ?: "HRV --",
-                            color = SomaTierColors.forHrv(bio.currentHrvMs, isSleep = false),
+                            color = SomaTierColors.forHrv(bio.currentHrvMs, isSleep = false).copy(alpha = if (isAmbient) 0.45f else 1f),
                             fontSize = 14.sp,
                             fontWeight = FontWeight.Normal,
                             style = TextStyle(fontFeatureSettings = "tnum")
@@ -1734,135 +1748,75 @@ internal fun ActiveWorkoutScreen(
                     }
                 }
 
-                // 3 Circular Zone Progress Rings (Z2, Z3, Z4+)
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceEvenly,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    WorkoutZoneRing(
-                        label = "Z2",
-                        seconds = bio.sessionZone2Sec,
-                        fraction = (bio.sessionZone2Sec / ringDenomSec).coerceIn(0f, 1f),
-                        color = SomaColors.Emerald
-                    )
-                    WorkoutZoneRing(
-                        label = "Z3",
-                        seconds = bio.sessionZone3Sec,
-                        fraction = (bio.sessionZone3Sec / ringDenomSec).coerceIn(0f, 1f),
-                        color = SomaColors.Amber
-                    )
-                    WorkoutZoneRing(
-                        label = "Z4+",
-                        seconds = bio.sessionVigorousSec,
-                        fraction = (bio.sessionVigorousSec / ringDenomSec).coerceIn(0f, 1f),
-                        color = SomaColors.Coral
-                    )
-                }
-
-                // Color-coded Recovery Kinetics or Session + 7d Load status line
-                if (bio.latestBout != null && bio.sessionRecoveryBouts.isNotEmpty()) {
-                    val b = bio.latestBout
+                if (!isAmbient) {
+                    // 3 Generous Circular Zone Progress Rings (Z2, Z3, Z4+)
                     Row(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceEvenly,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(
-                            text = "τ ${b.tauSec}s",
-                            color = SomaTierColors.forTau(b.tauSec),
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Medium,
-                            style = TextStyle(fontFeatureSettings = "tnum")
+                        WorkoutZoneRing(
+                            label = "Z2",
+                            seconds = bio.sessionZone2Sec,
+                            fraction = (bio.sessionZone2Sec / ringDenomSec).coerceIn(0f, 1f),
+                            color = SomaColors.Emerald
                         )
-                        Text("•", color = SomaColors.TextMuted, fontSize = 12.sp)
+                        WorkoutZoneRing(
+                            label = "Z3",
+                            seconds = bio.sessionZone3Sec,
+                            fraction = (bio.sessionZone3Sec / ringDenomSec).coerceIn(0f, 1f),
+                            color = SomaColors.Amber
+                        )
+                        WorkoutZoneRing(
+                            label = "Z4+",
+                            seconds = bio.sessionVigorousSec,
+                            fraction = (bio.sessionVigorousSec / ringDenomSec).coerceIn(0f, 1f),
+                            color = SomaColors.Coral
+                        )
+                    }
+
+                    // Color-coded Recovery Kinetics or Session + 7d Load status line
+                    if (bio.latestBout != null && bio.sessionRecoveryBouts.isNotEmpty()) {
+                        val b = bio.latestBout
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "τ ${b.tauSec}s",
+                                color = SomaTierColors.forTau(b.tauSec),
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Medium,
+                                style = TextStyle(fontFeatureSettings = "tnum")
+                            )
+                            Text("•", color = SomaColors.TextMuted, fontSize = 12.sp)
+                            Text(
+                                text = "eHRR -${b.projectedHrr60}",
+                                color = SomaTierColors.forHrr60(b.projectedHrr60),
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Medium,
+                                style = TextStyle(fontFeatureSettings = "tnum")
+                            )
+                        }
+                    } else {
                         Text(
-                            text = "eHRR -${b.projectedHrr60}",
-                            color = SomaTierColors.forHrr60(b.projectedHrr60),
+                            text = "+${bio.sessionCardioLoadMin} load • 7d ${bio.weekly.cardioLoadMinutes}",
+                            color = SomaColors.Cyan,
                             fontSize = 13.sp,
                             fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                             style = TextStyle(fontFeatureSettings = "tnum")
                         )
                     }
-                } else {
-                    Text(
-                        text = "+${bio.sessionCardioLoadMin} load • 7d ${bio.weekly.cardioLoadMinutes}",
-                        color = SomaColors.Cyan,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Medium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        style = TextStyle(fontFeatureSettings = "tnum")
-                    )
                 }
             }
 
-            // Bottom: Compact controls tucked safely inside the round watch lower chord!
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(50))
-                        .background(SomaColors.EmeraldContainer)
-                        .clickable { onStartHrr() }
-                        .padding(horizontal = 7.dp, vertical = 3.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = "HRR",
-                        color = SomaColors.Emerald,
-                        fontSize = 10.sp,
-                        lineHeight = 12.sp,
-                        fontWeight = FontWeight.Medium
-                    )
-                }
-                Box(
-                    modifier = Modifier
-                        .size(23.dp)
-                        .clip(CircleShape)
-                        .background(Color(0xFF0E3A54))
-                        .clickable { onOpenMap() },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Map,
-                        contentDescription = "Offline Map",
-                        tint = SomaColors.Cyan,
-                        modifier = Modifier.size(13.dp)
-                    )
-                }
-                Box(
-                    modifier = Modifier
-                        .size(23.dp)
-                        .clip(CircleShape)
-                        .background(Color(0xFF2E1233))
-                        .clickable { onSwitchToDance() },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.MusicNote,
-                        contentDescription = "Dance Mode",
-                        tint = Color(0xFFEC4899),
-                        modifier = Modifier.size(13.dp)
-                    )
-                }
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(50))
-                        .background(Color(0xFF3A121D))
-                        .clickable { onStopNow() }
-                        .padding(horizontal = 7.dp, vertical = 3.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = "End",
-                        color = SomaColors.Coral,
-                        fontSize = 10.sp,
-                        lineHeight = 12.sp,
-                        fontWeight = FontWeight.Medium
-                    )
-                }
+            // Clean 3-dot pager indicator (Controls <- Run -> Map)
+            if (!isAmbient) {
+                WorkoutPagerDots(activePage = 1)
+            } else {
+                Box(modifier = Modifier.size(6.dp))
             }
         }
     }
@@ -1887,7 +1841,7 @@ private fun WorkoutZoneRing(
         label = "workoutZoneRing_$label"
     )
     Box(
-        modifier = Modifier.size(47.dp),
+        modifier = Modifier.size(54.dp),
         contentAlignment = Alignment.Center
     ) {
         CircularProgressIndicator(

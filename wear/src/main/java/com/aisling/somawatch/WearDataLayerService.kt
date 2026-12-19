@@ -55,6 +55,11 @@ class WearDataLayerService : WearableListenerService() {
             "/soma/request_weekly_sync" -> {
                 SomaBiometricsEngine.syncWeeklyTotalsToPhone(applicationContext)
             }
+            "/soma/dance_debug_toggle" -> {
+                val enabled = payload.trim().equals("true", ignoreCase = true)
+                DanceActivityClassifier.setAudioDebugEnabled(applicationContext, enabled)
+                SomaEventLog.record(applicationContext, "Dance audio debug WAV: ${if (enabled) "ON" else "OFF"}", syncToPhone = true)
+            }
             "/soma/gestures_config" -> {
                 SomaGestureEngine.applyConfigFromPhone(applicationContext, payload)
                 vibrate(60)

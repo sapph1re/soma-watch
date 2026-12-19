@@ -60,6 +60,7 @@ import kotlin.math.roundToInt
 @Composable
 fun OfflineMapScreen(
     bio: BiometricsUiState,
+    embeddedInPager: Boolean = false,
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
@@ -68,6 +69,7 @@ fun OfflineMapScreen(
 
     var zoom by remember { mutableIntStateOf(15) }
     var followGps by remember { mutableStateOf(true) }
+    var panEnabled by remember { mutableStateOf(!embeddedInPager) }
     var manualLat by remember { mutableDoubleStateOf(meta?.centerLat ?: 0.0) }
     var manualLon by remember { mutableDoubleStateOf(meta?.centerLon ?: 0.0) }
 
@@ -101,19 +103,25 @@ fun OfflineMapScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(bgFill)
-            .pointerInput(zoom, viewLat, viewLon) {
-                detectDragGestures { change, dragAmount ->
-                    change.consume()
-                    if (viewLat == 0.0 && viewLon == 0.0) return@detectDragGestures
-                    val (curTx, curTy) = OfflineMapStore.latLonToTileFloat(viewLat, viewLon, zoom)
-                    val nextTx = curTx - (dragAmount.x / tilePx)
-                    val nextTy = curTy - (dragAmount.y / tilePx)
-                    val (nLat, nLon) = OfflineMapStore.tileFloatToLatLon(nextTx, nextTy, zoom)
-                    followGps = false
-                    manualLat = nLat
-                    manualLon = nLon
+            .then(
+                if (panEnabled) {
+                    Modifier.pointerInput(zoom, viewLat, viewLon) {
+                        detectDragGestures { change, dragAmount ->
+                            change.consume()
+                            if (viewLat == 0.0 && viewLon == 0.0) return@detectDragGestures
+                            val (curTx, curTy) = OfflineMapStore.latLonToTileFloat(viewLat, viewLon, zoom)
+                            val nextTx = curTx - (dragAmount.x / tilePx)
+                            val nextTy = curTy - (dragAmount.y / tilePx)
+                            val (nLat, nLon) = OfflineMapStore.tileFloatToLatLon(nextTx, nextTy, zoom)
+                            followGps = false
+                            manualLat = nLat
+                            manualLon = nLon
+                        }
+                    }
+                } else {
+                    Modifier
                 }
-            }
+            )
     ) {
         // Offline Tile + Breadcrumb Trail + Live GPS Dot Canvas
         Canvas(modifier = Modifier.fillMaxSize()) {
