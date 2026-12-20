@@ -221,6 +221,11 @@ class WearMainActivity : ComponentActivity() {
             (hasHrPermission(this) || SomaMonitorService.hasMicPermission(this))
         ) {
             SomaMonitorService.start(this)
+        } else if (SomaBiometricsEngine.state.value.phase == WorkoutPhase.ACTIVE &&
+            SomaMonitorService.hasMicPermission(this)
+        ) {
+            // Upgrade Auto-Started HEALTH-only FGS to include MICROPHONE now that Activity is foregrounded
+            WorkoutForegroundService.start(this, autoStarted = false)
         }
         val now = System.currentTimeMillis()
         if (now - lastAutoOtaCheckMs >= 20_000L) {

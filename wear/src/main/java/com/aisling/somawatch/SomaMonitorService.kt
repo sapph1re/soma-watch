@@ -68,31 +68,59 @@ class SomaMonitorService : Service() {
             .setContentIntent(pendingIntent)
             .build()
 
-        val startedOk = runCatching {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                var fgsType = 0
-                if (hasHealth) fgsType = fgsType or ServiceInfo.FOREGROUND_SERVICE_TYPE_HEALTH
-                if (hasMic) fgsType = fgsType or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
-                if (fgsType == 0) {
-                    stopSelf()
-                    return START_NOT_STICKY
-                }
-                startForeground(NOTIF_ID, notification, fgsType)
-            } else {
-                startForeground(NOTIF_ID, notification)
+        val startedOk = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            // On Android 14–16 (Wear OS 6), starting FGS with FOREGROUND_SERVICE_TYPE_MICROPHONE
+            // from background (OTA/boot/START_STICKY restart) throws SecurityException!
+            // Always fall back cleanly to FOREGROUND_SERVICE_TYPE_HEALTH so Auto-Cardio &
+            // OvernightSleepLogger NEVER lose background BODY_SENSORS access!
+            val combinedType = (if (hasHealth) ServiceInfo.FOREGROUND_SERVICE_TYPE_HEALTH else 0) or
+                (if (hasMic) ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE else 0)
+            if (combinedType == 0) {
+                stopSelf()
+                return START_NOT_STICKY
             }
-            true
-        }.onFailure { err ->
-            Log.w(TAG, "Failed startForeground on SomaMonitorService: ${err.localizedMessage}")
-            stopSelf()
-        }.getOrDefault(false)
+            val tryCombined = runCatching {
+                startForeground(NOTIF_ID, notification, combinedType)
+                true
+            }.onFailure { err ->
+                Log.w(TAG, "Combined FGS start failed (${err.localizedMessage}); trying HEALTH-only fallback")
+            }.getOrDefault(false)
+
+            if (tryCombined) {
+                true
+            } else if (hasHealth) {
+                runCatching {
+                    startForeground(NOTIF_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_HEALTH)
+                    Log.i(TAG, "SomaMonitorService started in HEALTH-only FGS mode (background-safe)")
+                    true
+                }.onFailure { err ->
+                    Log.e(TAG, "HEALTH-only FGS fallback also failed: ${err.localizedMessage}")
+                    stopSelf()
+                }.getOrDefault(false)
+            } else {
+                stopSelf()
+                false
+            }
+        } else {
+            runCatching {
+                startForeground(NOTIF_ID, notification)
+                true
+            }.onFailure { err ->
+                Log.w(TAG, "Failed startForeground on SomaMonitorService: ${err.localizedMessage}")
+                stopSelf()
+            }.getOrDefault(false)
+        }
+
+        // Always arm OvernightSleepLogger unconditionally if health permission exists
+        if (hasHealth) {
+            OvernightSleepLogger.startIfNeeded(applicationContext)
+        }
 
         if (!startedOk) return START_NOT_STICKY
 
         isRunning = true
         if (hasHealth) {
             SomaBiometricsEngine.startPassiveMonitoring(applicationContext)
-            OvernightSleepLogger.startIfNeeded(applicationContext)
         }
         SomaGestureEngine.startBackgroundHooks(applicationContext)
         SomaNoiseMonitor.init(applicationContext)

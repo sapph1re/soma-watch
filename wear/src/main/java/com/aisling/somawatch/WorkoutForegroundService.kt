@@ -27,11 +27,31 @@ class WorkoutForegroundService : Service() {
         ensureChannel()
         val notification = buildOngoingNotification(hr = 0, zone = 0, elapsedSec = 0, autoStarted = autoStarted)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            var fgsType = ServiceInfo.FOREGROUND_SERVICE_TYPE_HEALTH
-            if (SomaMonitorService.hasMicPermission(this)) {
-                fgsType = fgsType or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+            // Android 14–16 throws SecurityException if FOREGROUND_SERVICE_TYPE_MICROPHONE is requested
+            // while app is in background (e.g. Auto-Cardio starting from watch face or START_STICKY restart).
+            // Try HEALTH|MICROPHONE when eligible, and fall back cleanly to HEALTH-only so we NEVER crash!
+            val wantsMic = SomaMonitorService.hasMicPermission(this) && !autoStarted
+            val primaryType = if (wantsMic) {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_HEALTH or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+            } else {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_HEALTH
             }
-            startForeground(NOTIF_ID, notification, fgsType)
+            val started = runCatching {
+                startForeground(NOTIF_ID, notification, primaryType)
+                true
+            }.getOrElse { err ->
+                android.util.Log.w("SomaWorkoutFgs", "Primary FGS start failed (${err.localizedMessage}); retrying HEALTH-only")
+                runCatching {
+                    startForeground(NOTIF_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_HEALTH)
+                    true
+                }.onFailure { err2 ->
+                    android.util.Log.e("SomaWorkoutFgs", "HEALTH-only FGS fallback failed: ${err2.localizedMessage}")
+                }.getOrDefault(false)
+            }
+            if (!started) {
+                stopSelf()
+                return START_NOT_STICKY
+            }
         } else {
             startForeground(NOTIF_ID, notification)
         }

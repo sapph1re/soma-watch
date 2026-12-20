@@ -75,6 +75,8 @@ object OvernightSleepLogger {
     private val recentStepDeltas = ArrayDeque<Pair<Long, Int>>(64) // (elapsedMs, deltaSteps)
     @Volatile
     private var lastWalkingElapsedMs: Long = 0L
+    @Volatile
+    private var consecutiveZeroHrCaptures: Int = 0
 
     private val stepSentinelListener = object : SensorEventListener {
         override fun onSensorChanged(event: SensorEvent) {
@@ -262,13 +264,19 @@ object OvernightSleepLogger {
                 !bio.isMovingActively &&
                 recentSteps60s < WAKE_STEPS_60S_THRESHOLD
 
+            // Self-heal: if SomaMonitorService (HEALTH FGS) was killed after an OS/app restart,
+            // revive it in HEALTH-only mode so Android 16 permits BODY_SENSORS overnight capture!
+            if (!SomaMonitorService.isRunning && SomaMonitorService.hasHealthFgsPermission(ctx)) {
+                SomaMonitorService.start(ctx)
+            }
+
             val canEnterSleep = !isNightQuietMode &&
                 isSleepEntryHours() &&
                 bio.phase == WorkoutPhase.IDLE &&
                 !SomaBiometricsEngine.isUiForeground() &&
                 !bio.isMovingActively &&
                 hasBeenStillForSleep(nowElapsed) &&
-                (bio.currentHr == 0 || bio.currentHr < 78)
+                (bio.currentHr == 0 || bio.currentHr < 84)
 
             if (canStayAsleep || canEnterSleep) {
                 if (!isNightQuietMode) {
@@ -379,9 +387,17 @@ object OvernightSleepLogger {
 
         val cleanHr = synchronized(hrSamples) { hrSamples.sorted() }
         if (cleanHr.isEmpty()) {
-            Log.i(TAG, "Overnight capture yielded 0 HR samples (watch likely off-wrist)")
+            consecutiveZeroHrCaptures++
+            Log.w(TAG, "Overnight capture yielded 0 HR samples (#$consecutiveZeroHrCaptures, fgs=${SomaMonitorService.isRunning})")
+            if (consecutiveZeroHrCaptures == 2 || consecutiveZeroHrCaptures % 8 == 0) {
+                SomaEventLog.record(
+                    ctx,
+                    "Sleep PPG got 0 HR x$consecutiveZeroHrCaptures (fgs=${SomaMonitorService.isRunning})"
+                )
+            }
             return null
         }
+        consecutiveZeroHrCaptures = 0
         val medianHr = cleanHr[cleanHr.size / 2]
 
         // Artifact-filtered RMSSD from captured IBIs
@@ -459,11 +475,18 @@ object OvernightSleepLogger {
             SomaEventLog.record(ctx, "Sleep sync requested by phone: 0 watch overnight samples archived yet")
             return
         }
-        val count = runCatching { JSONArray(text).length() }.getOrDefault(0)
+        val arr = runCatching { JSONArray(text) }.getOrDefault(JSONArray())
+        val count = arr.length()
+        val latestTs = if (count > 0) arr.optJSONObject(count - 1)?.optLong("timestamp", 0L) ?: 0L else 0L
+        val latestStr = if (latestTs > 0L) {
+            java.text.SimpleDateFormat("MM-dd HH:mm", java.util.Locale.US).format(java.util.Date(latestTs))
+        } else {
+            "none"
+        }
         val sent = sendBatchToPhone(ctx, text)
         if (sent) {
             synchronized(this) { runCatching { queueFile.delete() } }
-            SomaEventLog.record(ctx, "Synced $count watch overnight sample(s) to phone")
+            SomaEventLog.record(ctx, "Synced $count watch sleep sample(s) (latest $latestStr)")
         }
     }
 
