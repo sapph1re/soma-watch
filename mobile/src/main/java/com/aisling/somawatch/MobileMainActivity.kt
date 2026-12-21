@@ -293,6 +293,30 @@ fun SomaCompanionScreen() {
     }
 
     LaunchedEffect(Unit) {
+        // One-shot cleanup of Dec 20 false pre-sleep window (20:00 -> Dec 21 00:35) before hardware sleep detection
+        val prefs = context.getSharedPreferences("soma_mobile_prefs", Context.MODE_PRIVATE)
+        if (!prefs.getBoolean("auto_trimmed_dec20_presleep_v1", false)) {
+            val fromCal = java.util.Calendar.getInstance().apply {
+                set(2026, java.util.Calendar.DECEMBER, 20, 20, 0, 0)
+                set(java.util.Calendar.MILLISECOND, 0)
+            }
+            val toCal = java.util.Calendar.getInstance().apply {
+                set(2026, java.util.Calendar.DECEMBER, 21, 0, 35, 0)
+                set(java.util.Calendar.MILLISECOND, 0)
+            }
+            val fromMs = fromCal.timeInMillis
+            val toMs = toCal.timeInMillis
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                val db = SomaHealthDb.get(context)
+                val deleted = db.pruneWatchSamplesInRange(fromMs, toMs)
+                if (deleted > 0) {
+                    db.writeExportFile(context)
+                    SomaMobileState.refreshFromDb(db)
+                }
+                pushPruneSleepRangesToWatch(context, listOf(fromMs to toMs))
+            }
+            prefs.edit().putBoolean("auto_trimmed_dec20_presleep_v1", true).apply()
+        }
         refreshConnectedWatch(context)
         requestWatchGestureState(context)
         requestWatchWeeklySync(context)

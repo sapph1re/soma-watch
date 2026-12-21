@@ -4,12 +4,15 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -58,10 +61,18 @@ import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlin.math.abs
+import kotlin.math.ceil
+import kotlin.math.floor
+import kotlin.math.roundToInt
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -352,73 +363,112 @@ fun RecoveryKineticsCard(
 
             if (aggregate.recentBouts.size >= 2) {
                 val chrono = aggregate.recentBouts.take(20).reversed()
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                var scrubbedBoutIdx by remember(chrono.size) { mutableStateOf<Int?>(null) }
+                val activeBout = scrubbedBoutIdx?.let { chrono.getOrNull(it) }
+                val boutDateFmt = remember { SimpleDateFormat("MMM dd HH:mm", Locale.US) }
+                val vals = chrono.map { it.projectedHrr60.toFloat() }
+                val (yMin, yMax) = niceAxisBounds(vals, step = 10f, minSpan = 20f, floorZero = true)
+
+                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
                             text = "eHRR-60 Trajectory (${chrono.size} bouts)",
                             color = InkSecondary,
                             fontSize = 11.sp
                         )
-                        Text(
-                            text = if (expanded) "Hide history" else "Tap for history",
-                            color = SomaTierColors.Top,
-                            fontSize = 11.sp
-                        )
-                    }
-                    Canvas(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(72.dp)
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(CardInner)
-                            .padding(horizontal = 12.dp, vertical = 12.dp)
-                    ) {
-                        val w = size.width
-                        val h = size.height
-                        val vals = chrono.map { it.projectedHrr60.toFloat() }
-                        val minV = (vals.minOrNull() ?: 10f).coerceAtMost(15f)
-                        val maxV = (vals.maxOrNull() ?: 45f).coerceAtLeast(minV + 10f)
-                        val range = (maxV - minV).coerceAtLeast(1f)
-                        val stepX = w / (vals.size - 1).coerceAtLeast(1)
-
-                        val linePath = Path()
-                        val fillPath = Path()
-                        vals.forEachIndexed { i, v ->
-                            val x = i * stepX
-                            val y = h - ((v - minV) / range) * h
-                            if (i == 0) {
-                                linePath.moveTo(x, y)
-                                fillPath.moveTo(x, h)
-                                fillPath.lineTo(x, y)
-                            } else {
-                                linePath.lineTo(x, y)
-                                fillPath.lineTo(x, y)
-                            }
-                            if (i == vals.lastIndex) {
-                                fillPath.lineTo(x, h)
-                                fillPath.close()
-                            }
-                        }
-                        drawPath(
-                            path = fillPath,
-                            brush = Brush.verticalGradient(listOf(SomaTierColors.Top.copy(alpha = 0.20f), Color.Transparent))
-                        )
-                        drawPath(
-                            path = linePath,
-                            color = SomaTierColors.Top.copy(alpha = 0.9f),
-                            style = Stroke(width = 2.4.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
-                        )
-                        vals.forEachIndexed { i, v ->
-                            val x = i * stepX
-                            val y = h - ((v - minV) / range) * h
-                            drawCircle(
-                                color = SomaTierColors.forHrr60(v.toInt()),
-                                radius = 3.5.dp.toPx(),
-                                center = Offset(x, y)
+                        if (activeBout != null) {
+                            ScrubReadoutPill(
+                                text = "${boutDateFmt.format(Date(activeBout.timestamp))} • -${activeBout.projectedHrr60} • τ ${activeBout.tauSec}s",
+                                color = SomaTierColors.forHrr60(activeBout.projectedHrr60),
+                                onClear = { scrubbedBoutIdx = null }
                             )
+                        } else {
+                            Text(
+                                text = if (expanded) "Hide history" else "Tap for history",
+                                color = SomaTierColors.Top,
+                                fontSize = 11.sp
+                            )
+                        }
+                    }
+                    ChartWithYAxis(
+                        height = 92.dp,
+                        topLabel = "-${yMax.roundToInt()}",
+                        midLabel = "-${((yMin + yMax) / 2f).roundToInt()}",
+                        bottomLabel = "-${yMin.roundToInt()}"
+                    ) {
+                        Canvas(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .fillMaxHeight()
+                                .pointerInput(chrono) {
+                                    detectTapGestures { offset ->
+                                        val w = size.width.toFloat().coerceAtLeast(1f)
+                                        val idx = ((offset.x / w) * (chrono.size - 1)).roundToInt().coerceIn(0, chrono.lastIndex)
+                                        scrubbedBoutIdx = if (scrubbedBoutIdx == idx) null else idx
+                                    }
+                                }
+                                .pointerInput(chrono) {
+                                    detectHorizontalDragGestures { change, _ ->
+                                        change.consume()
+                                        val w = size.width.toFloat().coerceAtLeast(1f)
+                                        val idx = ((change.position.x / w) * (chrono.size - 1)).roundToInt().coerceIn(0, chrono.lastIndex)
+                                        scrubbedBoutIdx = idx
+                                    }
+                                }
+                        ) {
+                            val w = size.width
+                            val h = size.height
+                            val range = (yMax - yMin).coerceAtLeast(1f)
+                            val stepX = w / (vals.size - 1).coerceAtLeast(1)
+
+                            drawChartGridLines(w, h)
+
+                            val linePath = Path()
+                            val fillPath = Path()
+                            vals.forEachIndexed { i, v ->
+                                val x = i * stepX
+                                val y = h - ((v - yMin) / range) * h
+                                if (i == 0) {
+                                    linePath.moveTo(x, y)
+                                    fillPath.moveTo(x, h)
+                                    fillPath.lineTo(x, y)
+                                } else {
+                                    linePath.lineTo(x, y)
+                                    fillPath.lineTo(x, y)
+                                }
+                                if (i == vals.lastIndex) {
+                                    fillPath.lineTo(x, h)
+                                    fillPath.close()
+                                }
+                            }
+                            drawPath(
+                                path = fillPath,
+                                brush = Brush.verticalGradient(listOf(SomaTierColors.Top.copy(alpha = 0.20f), Color.Transparent))
+                            )
+                            drawPath(
+                                path = linePath,
+                                color = SomaTierColors.Top.copy(alpha = 0.9f),
+                                style = Stroke(width = 2.4.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                            )
+                            vals.forEachIndexed { i, v ->
+                                val x = i * stepX
+                                val y = h - ((v - yMin) / range) * h
+                                drawCircle(
+                                    color = SomaTierColors.forHrr60(v.toInt()),
+                                    radius = 3.2.dp.toPx(),
+                                    center = Offset(x, y)
+                                )
+                            }
+                            scrubbedBoutIdx?.let { idx ->
+                                val v = vals.getOrNull(idx) ?: return@let
+                                val sx = idx * stepX
+                                val sy = h - ((v - yMin) / range) * h
+                                drawScrubCursor(sx, sy, h, SomaTierColors.forHrr60(v.toInt()))
+                            }
                         }
                     }
                 }
@@ -676,8 +726,10 @@ fun OvernightSleepDynamicsCard(
                 )
             }
 
-            // 1. Overnight HR Curve + Mid-Night Elevated Episode Highlights
+            // 1. Overnight HR Curve + Mid-Night Elevated Episode Highlights (with Y-axis & touch scrubbing!)
             if (night.hrSeries.size >= 2) {
+                var scrubbedHrIdx by remember(night.startMs, night.hrSeries.size) { mutableStateOf<Int?>(null) }
+                val activeHrPt = scrubbedHrIdx?.let { night.hrSeries.getOrNull(it) }
                 Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -685,24 +737,37 @@ fun OvernightSleepDynamicsCard(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text("Overnight Heart Rate", color = InkPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                        Text(
-                            text = analysis.hrPatternLabel,
-                            color = patternColor,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Medium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                        if (activeHrPt != null) {
+                            val ptClock = clockFmt.format(Date(night.startMs + activeHrPt.offsetMin * 60_000L))
+                            ScrubReadoutPill(
+                                text = "$ptClock • ${activeHrPt.hr} bpm",
+                                color = patternColor,
+                                onClear = { scrubbedHrIdx = null }
+                            )
+                        } else {
+                            Text(
+                                text = analysis.hrPatternLabel,
+                                color = patternColor,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
                     OvernightHrGraph(
                         points = night.hrSeries,
                         durationMin = night.durationMin,
                         baselineHr = analysis.baselineHr,
                         elevatedEpisodes = analysis.elevatedEpisodes,
-                        accentColor = patternColor
+                        accentColor = patternColor,
+                        selectedIdx = scrubbedHrIdx,
+                        onSelectIdx = { scrubbedHrIdx = it }
                     )
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 34.dp),
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Text(startClock, color = InkMuted, fontSize = 10.sp)
@@ -751,32 +816,48 @@ fun OvernightSleepDynamicsCard(
                 }
             }
 
-            // 2. Overnight HRV Curve
+            // 2. Overnight HRV Curve (with Y-axis & touch scrubbing!)
             val cleanHrvPts = night.hrvSeries.filter { it.hrvMs in 5..220 }
             if (cleanHrvPts.size >= 2) {
+                var scrubbedHrvIdx by remember(night.startMs, cleanHrvPts.size) { mutableStateOf<Int?>(null) }
+                val activeHrvPt = scrubbedHrvIdx?.let { cleanHrvPts.getOrNull(it) }
                 Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text("Overnight HRV (RMSSD)", color = InkPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                        Text(
-                            text = if (analysis.hrvFirstHalfMs != null && analysis.hrvSecondHalfMs != null) {
-                                "1st ${analysis.hrvFirstHalfMs}ms → 2nd ${analysis.hrvSecondHalfMs}ms"
-                            } else {
-                                "${cleanHrvPts.size} windows"
-                            },
-                            color = hrvTierColor,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Medium
-                        )
+                        if (activeHrvPt != null) {
+                            val ptClock = clockFmt.format(Date(night.startMs + activeHrvPt.offsetMin * 60_000L))
+                            ScrubReadoutPill(
+                                text = "$ptClock • ${activeHrvPt.hrvMs} ms",
+                                color = SomaTierColors.forHrv(activeHrvPt.hrvMs, isSleep = true),
+                                onClear = { scrubbedHrvIdx = null }
+                            )
+                        } else {
+                            Text(
+                                text = if (analysis.hrvFirstHalfMs != null && analysis.hrvSecondHalfMs != null) {
+                                    "1st ${analysis.hrvFirstHalfMs}ms → 2nd ${analysis.hrvSecondHalfMs}ms"
+                                } else {
+                                    "${cleanHrvPts.size} windows"
+                                },
+                                color = hrvTierColor,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
                     }
                     OvernightHrvGraph(
                         points = cleanHrvPts,
-                        durationMin = night.durationMin
+                        durationMin = night.durationMin,
+                        selectedIdx = scrubbedHrvIdx,
+                        onSelectIdx = { scrubbedHrvIdx = it }
                     )
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 34.dp),
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Text(startClock, color = InkMuted, fontSize = 10.sp)
@@ -911,18 +992,32 @@ fun Sleep30DayTrendCard(
             if (dailyHrv.size >= 2) {
                 val avgAll = dailyHrv.map { it.avgHrvMs }.average().toInt()
                 val hrvColor = SomaTierColors.forHrv(avgAll, isSleep = true)
+                var scrubbedHrvDayIdx by remember(dailyHrv.size) { mutableStateOf<Int?>(null) }
+                val activeDay = scrubbedHrvDayIdx?.let { dailyHrv.getOrNull(it) }
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text("Daily HRV Baseline (${dailyHrv.size}d)", color = InkSecondary, fontSize = 12.sp)
-                        Text("Avg ${avgAll}ms", color = hrvColor, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        if (activeDay != null) {
+                            val shortDate = activeDay.dayIso.takeLast(5)
+                            ScrubReadoutPill(
+                                text = "$shortDate • ${activeDay.avgHrvMs} ms",
+                                color = SomaTierColors.forHrv(activeDay.avgHrvMs, isSleep = true),
+                                onClear = { scrubbedHrvDayIdx = null }
+                            )
+                        } else {
+                            Text("Avg ${avgAll}ms", color = hrvColor, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        }
                     }
                     SimpleTrendSparkline(
                         values = dailyHrv.map { it.avgHrvMs.toFloat() },
                         lineColor = hrvColor,
-                        pointColor = { SomaTierColors.forHrv(it.toInt(), isSleep = true) }
+                        pointColor = { SomaTierColors.forHrv(it.toInt(), isSleep = true) },
+                        selectedIdx = scrubbedHrvDayIdx,
+                        onSelectIdx = { scrubbedHrvDayIdx = it }
                     )
                 }
             }
@@ -930,18 +1025,32 @@ fun Sleep30DayTrendCard(
             val chronoNights = nights.filter { it.minHr != null }.reversed()
             if (chronoNights.size >= 2) {
                 val avgMinHr = chronoNights.mapNotNull { it.minHr }.average().toInt()
+                val dayFmt = remember { SimpleDateFormat("MMM dd", Locale.US) }
+                var scrubbedMinHrIdx by remember(chronoNights.size) { mutableStateOf<Int?>(null) }
+                val activeNight = scrubbedMinHrIdx?.let { chronoNights.getOrNull(it) }
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text("Nightly Min HR (${chronoNights.size} nights)", color = InkSecondary, fontSize = 12.sp)
-                        Text("Avg $avgMinHr bpm", color = SomaTierColors.Top, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        if (activeNight != null) {
+                            ScrubReadoutPill(
+                                text = "${dayFmt.format(Date(activeNight.endMs))} • ${activeNight.minHr} bpm",
+                                color = SomaTierColors.Top,
+                                onClear = { scrubbedMinHrIdx = null }
+                            )
+                        } else {
+                            Text("Avg $avgMinHr bpm", color = SomaTierColors.Top, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        }
                     }
                     SimpleTrendSparkline(
                         values = chronoNights.mapNotNull { it.minHr?.toFloat() },
                         lineColor = SomaTierColors.Top,
-                        pointColor = { SomaTierColors.Top }
+                        pointColor = { SomaTierColors.Top },
+                        selectedIdx = scrubbedMinHrIdx,
+                        onSelectIdx = { scrubbedMinHrIdx = it }
                     )
                 }
             }
@@ -953,54 +1062,84 @@ fun Sleep30DayTrendCard(
 private fun SimpleTrendSparkline(
     values: List<Float>,
     lineColor: Color,
-    pointColor: (Float) -> Color
+    pointColor: (Float) -> Color,
+    selectedIdx: Int? = null,
+    onSelectIdx: ((Int?) -> Unit)? = null
 ) {
-    Canvas(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(64.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .background(CardInner)
-            .padding(horizontal = 12.dp, vertical = 10.dp)
+    val (yMin, yMax) = niceAxisBounds(values, step = 10f, minSpan = 20f, floorZero = true)
+    ChartWithYAxis(
+        height = 82.dp,
+        topLabel = "${yMax.roundToInt()}",
+        midLabel = "${((yMin + yMax) / 2f).roundToInt()}",
+        bottomLabel = "${yMin.roundToInt()}"
     ) {
-        val w = size.width
-        val h = size.height
-        val minV = (values.minOrNull() ?: 30f) - 4f
-        val maxV = ((values.maxOrNull() ?: 80f) + 4f).coerceAtLeast(minV + 10f)
-        val range = (maxV - minV).coerceAtLeast(1f)
-        val stepX = w / (values.size - 1).coerceAtLeast(1)
+        Canvas(
+            modifier = Modifier
+                .fillMaxWidth()
+                .fillMaxHeight()
+                .pointerInput(values) {
+                    detectTapGestures { offset ->
+                        if (onSelectIdx == null || values.isEmpty()) return@detectTapGestures
+                        val w = size.width.toFloat().coerceAtLeast(1f)
+                        val idx = ((offset.x / w) * (values.size - 1)).roundToInt().coerceIn(0, values.lastIndex)
+                        onSelectIdx(if (selectedIdx == idx) null else idx)
+                    }
+                }
+                .pointerInput(values) {
+                    detectHorizontalDragGestures { change, _ ->
+                        if (onSelectIdx == null || values.isEmpty()) return@detectHorizontalDragGestures
+                        change.consume()
+                        val w = size.width.toFloat().coerceAtLeast(1f)
+                        val idx = ((change.position.x / w) * (values.size - 1)).roundToInt().coerceIn(0, values.lastIndex)
+                        onSelectIdx(idx)
+                    }
+                }
+        ) {
+            val w = size.width
+            val h = size.height
+            val range = (yMax - yMin).coerceAtLeast(1f)
+            val stepX = w / (values.size - 1).coerceAtLeast(1)
 
-        val line = Path()
-        val fill = Path()
-        values.forEachIndexed { i, v ->
-            val x = i * stepX
-            val y = h - ((v - minV) / range) * h
-            if (i == 0) {
-                line.moveTo(x, y)
-                fill.moveTo(x, h)
-                fill.lineTo(x, y)
-            } else {
-                line.lineTo(x, y)
-                fill.lineTo(x, y)
+            drawChartGridLines(w, h)
+
+            val line = Path()
+            val fill = Path()
+            values.forEachIndexed { i, v ->
+                val x = i * stepX
+                val y = h - ((v - yMin) / range) * h
+                if (i == 0) {
+                    line.moveTo(x, y)
+                    fill.moveTo(x, h)
+                    fill.lineTo(x, y)
+                } else {
+                    line.lineTo(x, y)
+                    fill.lineTo(x, y)
+                }
+                if (i == values.lastIndex) {
+                    fill.lineTo(x, h)
+                    fill.close()
+                }
             }
-            if (i == values.lastIndex) {
-                fill.lineTo(x, h)
-                fill.close()
+            drawPath(
+                path = fill,
+                brush = Brush.verticalGradient(listOf(lineColor.copy(alpha = 0.22f), Color.Transparent))
+            )
+            drawPath(
+                path = line,
+                color = lineColor,
+                style = Stroke(width = 2.2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+            )
+            values.forEachIndexed { i, v ->
+                val x = i * stepX
+                val y = h - ((v - yMin) / range) * h
+                drawCircle(color = pointColor(v), radius = 2.8.dp.toPx(), center = Offset(x, y))
             }
-        }
-        drawPath(
-            path = fill,
-            brush = Brush.verticalGradient(listOf(lineColor.copy(alpha = 0.22f), Color.Transparent))
-        )
-        drawPath(
-            path = line,
-            color = lineColor,
-            style = Stroke(width = 2.2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
-        )
-        values.forEachIndexed { i, v ->
-            val x = i * stepX
-            val y = h - ((v - minV) / range) * h
-            drawCircle(color = pointColor(v), radius = 3.dp.toPx(), center = Offset(x, y))
+            selectedIdx?.let { idx ->
+                val v = values.getOrNull(idx) ?: return@let
+                val sx = idx * stepX
+                val sy = h - ((v - yMin) / range) * h
+                drawScrubCursor(sx, sy, h, pointColor(v))
+            }
         }
     }
 }
@@ -1145,95 +1284,275 @@ fun WorkoutHistoryCard(
     }
 }
 
+private fun niceAxisBounds(
+    values: List<Float>,
+    step: Float = 10f,
+    minSpan: Float = 20f,
+    floorZero: Boolean = false
+): Pair<Float, Float> {
+    val rawMin = values.minOrNull() ?: 40f
+    val rawMax = values.maxOrNull() ?: 80f
+    var lo = floor((rawMin - step * 0.25f) / step) * step
+    if (floorZero) lo = lo.coerceAtLeast(0f)
+    var hi = ceil((rawMax + step * 0.25f) / step) * step
+    if (hi - lo < minSpan) {
+        hi = lo + minSpan
+    }
+    return lo to hi
+}
+
+@Composable
+private fun ScrubReadoutPill(
+    text: String,
+    color: Color,
+    onClear: () -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(50),
+        color = color.copy(alpha = 0.16f),
+        border = BorderStroke(1.dp, color.copy(alpha = 0.45f)),
+        modifier = Modifier.clickable { onClear() }
+    ) {
+        Text(
+            text = text,
+            color = InkPrimary,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Bold,
+            style = TextStyle(fontFeatureSettings = "tnum"),
+            modifier = Modifier.padding(horizontal = 9.dp, vertical = 2.dp),
+            maxLines = 1
+        )
+    }
+}
+
+@Composable
+private fun ChartWithYAxis(
+    height: Dp,
+    topLabel: String,
+    midLabel: String,
+    bottomLabel: String,
+    content: @Composable () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(height)
+            .clip(RoundedCornerShape(14.dp))
+            .background(CardInner)
+            .padding(start = 6.dp, end = 12.dp, top = 10.dp, bottom = 10.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(
+            modifier = Modifier
+                .width(28.dp)
+                .fillMaxHeight(),
+            verticalArrangement = Arrangement.SpaceBetween,
+            horizontalAlignment = Alignment.End
+        ) {
+            Text(
+                text = topLabel,
+                color = InkMuted,
+                fontSize = 9.sp,
+                style = TextStyle(fontFeatureSettings = "tnum"),
+                textAlign = TextAlign.End
+            )
+            Text(
+                text = midLabel,
+                color = InkMuted.copy(alpha = 0.85f),
+                fontSize = 9.sp,
+                style = TextStyle(fontFeatureSettings = "tnum"),
+                textAlign = TextAlign.End
+            )
+            Text(
+                text = bottomLabel,
+                color = InkMuted,
+                fontSize = 9.sp,
+                style = TextStyle(fontFeatureSettings = "tnum"),
+                textAlign = TextAlign.End
+            )
+        }
+        Spacer(modifier = Modifier.width(6.dp))
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxHeight()
+        ) {
+            content()
+        }
+    }
+}
+
+private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawChartGridLines(w: Float, h: Float) {
+    val gridColor = Color(0xFF1F2D46)
+    val dash = PathEffect.dashPathEffect(floatArrayOf(4f, 6f), 0f)
+    listOf(0f, h * 0.5f, h).forEach { y ->
+        drawLine(
+            color = gridColor,
+            start = Offset(0f, y),
+            end = Offset(w, y),
+            strokeWidth = 0.8.dp.toPx(),
+            pathEffect = dash
+        )
+    }
+}
+
+private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawScrubCursor(
+    x: Float,
+    y: Float,
+    h: Float,
+    dotColor: Color
+) {
+    drawLine(
+        color = Color.White.copy(alpha = 0.45f),
+        start = Offset(x, 0f),
+        end = Offset(x, h),
+        strokeWidth = 1.2.dp.toPx(),
+        pathEffect = PathEffect.dashPathEffect(floatArrayOf(6f, 4f), 0f)
+    )
+    drawCircle(color = dotColor.copy(alpha = 0.30f), radius = 9.dp.toPx(), center = Offset(x, y))
+    drawCircle(color = Color.White, radius = 4.8.dp.toPx(), center = Offset(x, y))
+    drawCircle(color = dotColor, radius = 2.8.dp.toPx(), center = Offset(x, y))
+}
+
 @Composable
 private fun OvernightHrGraph(
     points: List<SleepHrPoint>,
     durationMin: Int,
     baselineHr: Int?,
     elevatedEpisodes: List<ElevatedHrEpisode>,
-    accentColor: Color
+    accentColor: Color,
+    selectedIdx: Int? = null,
+    onSelectIdx: ((Int?) -> Unit)? = null
 ) {
     val safeDur = durationMin.coerceAtLeast(1).toFloat()
     val minPt = points.minByOrNull { it.hr }
-    Canvas(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(92.dp)
-            .clip(RoundedCornerShape(14.dp))
-            .background(CardInner)
-            .padding(horizontal = 10.dp, vertical = 10.dp)
+    val (minVal, maxVal) = niceAxisBounds(
+        points.flatMap { listOf(it.minHr.toFloat(), it.maxHr.toFloat()) },
+        step = 5f,
+        minSpan = 20f,
+        floorZero = false
+    )
+
+    fun nearestIndexForX(xPx: Float, widthPx: Float): Int {
+        val frac = (xPx / widthPx.coerceAtLeast(1f)).coerceIn(0f, 1f)
+        val targetMin = frac * safeDur
+        var bestIdx = 0
+        var bestDist = Float.MAX_VALUE
+        points.forEachIndexed { i, p ->
+            val d = abs(p.offsetMin - targetMin)
+            if (d < bestDist) {
+                bestDist = d
+                bestIdx = i
+            }
+        }
+        return bestIdx
+    }
+
+    ChartWithYAxis(
+        height = 112.dp,
+        topLabel = "${maxVal.roundToInt()}",
+        midLabel = "${((minVal + maxVal) / 2f).roundToInt()}",
+        bottomLabel = "${minVal.roundToInt()}"
     ) {
-        val w = size.width
-        val h = size.height
-        val minVal = ((points.minOfOrNull { it.minHr } ?: 45) - 4).toFloat()
-        val maxVal = ((points.maxOfOrNull { it.maxHr } ?: 80) + 4).toFloat()
-        val range = (maxVal - minVal).coerceAtLeast(10f)
+        Canvas(
+            modifier = Modifier
+                .fillMaxWidth()
+                .fillMaxHeight()
+                .pointerInput(points, durationMin) {
+                    detectTapGestures { offset ->
+                        if (onSelectIdx == null || points.isEmpty()) return@detectTapGestures
+                        val idx = nearestIndexForX(offset.x, size.width.toFloat())
+                        onSelectIdx(if (selectedIdx == idx) null else idx)
+                    }
+                }
+                .pointerInput(points, durationMin) {
+                    detectHorizontalDragGestures { change, _ ->
+                        if (onSelectIdx == null || points.isEmpty()) return@detectHorizontalDragGestures
+                        change.consume()
+                        onSelectIdx(nearestIndexForX(change.position.x, size.width.toFloat()))
+                    }
+                }
+        ) {
+            val w = size.width
+            val h = size.height
+            val range = (maxVal - minVal).coerceAtLeast(10f)
 
-        // Highlight sustained mid-night HR elevation zones in warm amber!
-        elevatedEpisodes.forEach { ep ->
-            val x1 = (ep.startOffsetMin / safeDur).coerceIn(0f, 1f) * w
-            val x2 = (ep.endOffsetMin / safeDur).coerceIn(0f, 1f) * w
-            if (x2 > x1) {
-                drawRect(
-                    color = SomaTierColors.Fair.copy(alpha = 0.18f),
-                    topLeft = Offset(x1, 0f),
-                    size = Size(x2 - x1, h)
-                )
+            drawChartGridLines(w, h)
+
+            // Highlight sustained mid-night HR elevation zones in warm amber
+            elevatedEpisodes.forEach { ep ->
+                val x1 = (ep.startOffsetMin / safeDur).coerceIn(0f, 1f) * w
+                val x2 = (ep.endOffsetMin / safeDur).coerceIn(0f, 1f) * w
+                if (x2 > x1) {
+                    drawRect(
+                        color = SomaTierColors.Fair.copy(alpha = 0.18f),
+                        topLeft = Offset(x1, 0f),
+                        size = Size(x2 - x1, h)
+                    )
+                    drawLine(
+                        color = SomaTierColors.Fair.copy(alpha = 0.65f),
+                        start = Offset(x1, 0f),
+                        end = Offset(x2, 0f),
+                        strokeWidth = 2.dp.toPx()
+                    )
+                }
+            }
+
+            // Subtle dashed sleep baseline HR line
+            if (baselineHr != null && baselineHr.toFloat() in minVal..maxVal) {
+                val yBase = h - ((baselineHr - minVal) / range) * h
                 drawLine(
-                    color = SomaTierColors.Fair.copy(alpha = 0.65f),
-                    start = Offset(x1, 0f),
-                    end = Offset(x2, 0f),
-                    strokeWidth = 2.dp.toPx()
+                    color = Color(0xFF475569),
+                    start = Offset(0f, yBase),
+                    end = Offset(w, yBase),
+                    strokeWidth = 1.dp.toPx(),
+                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 6f), 0f)
                 )
             }
-        }
 
-        // Draw subtle dashed sleep baseline HR line
-        if (baselineHr != null && baselineHr.toFloat() in minVal..maxVal) {
-            val yBase = h - ((baselineHr - minVal) / range) * h
-            drawLine(
-                color = Color(0xFF475569),
-                start = Offset(0f, yBase),
-                end = Offset(w, yBase),
-                strokeWidth = 1.dp.toPx(),
-                pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 6f), 0f)
+            val linePath = Path()
+            val fillPath = Path()
+            points.forEachIndexed { idx, p ->
+                val x = (p.offsetMin / safeDur).coerceIn(0f, 1f) * w
+                val y = h - ((p.hr - minVal) / range) * h
+                if (idx == 0) {
+                    linePath.moveTo(x, y)
+                    fillPath.moveTo(x, h)
+                    fillPath.lineTo(x, y)
+                } else {
+                    linePath.lineTo(x, y)
+                    fillPath.lineTo(x, y)
+                }
+                if (idx == points.lastIndex) {
+                    fillPath.lineTo(x, h)
+                    fillPath.close()
+                }
+            }
+            drawPath(
+                path = fillPath,
+                brush = Brush.verticalGradient(listOf(accentColor.copy(alpha = 0.24f), Color.Transparent))
             )
-        }
+            drawPath(
+                path = linePath,
+                color = accentColor,
+                style = Stroke(width = 2.3.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+            )
 
-        val linePath = Path()
-        val fillPath = Path()
-        points.forEachIndexed { idx, p ->
-            val x = (p.offsetMin / safeDur).coerceIn(0f, 1f) * w
-            val y = h - ((p.hr - minVal) / range) * h
-            if (idx == 0) {
-                linePath.moveTo(x, y)
-                fillPath.moveTo(x, h)
-                fillPath.lineTo(x, y)
-            } else {
-                linePath.lineTo(x, y)
-                fillPath.lineTo(x, y)
+            // Highlight Nadir point
+            minPt?.let { np ->
+                val nx = (np.offsetMin / safeDur).coerceIn(0f, 1f) * w
+                val ny = h - ((np.hr - minVal) / range) * h
+                drawCircle(color = Color.White, radius = 4.2.dp.toPx(), center = Offset(nx, ny))
+                drawCircle(color = accentColor, radius = 2.6.dp.toPx(), center = Offset(nx, ny))
             }
-            if (idx == points.lastIndex) {
-                fillPath.lineTo(x, h)
-                fillPath.close()
-            }
-        }
-        drawPath(
-            path = fillPath,
-            brush = Brush.verticalGradient(listOf(accentColor.copy(alpha = 0.24f), Color.Transparent))
-        )
-        drawPath(
-            path = linePath,
-            color = accentColor,
-            style = Stroke(width = 2.3.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
-        )
 
-        // Highlight Nadir point
-        minPt?.let { np ->
-            val nx = (np.offsetMin / safeDur).coerceIn(0f, 1f) * w
-            val ny = h - ((np.hr - minVal) / range) * h
-            drawCircle(color = Color.White, radius = 4.5.dp.toPx(), center = Offset(nx, ny))
-            drawCircle(color = accentColor, radius = 2.8.dp.toPx(), center = Offset(nx, ny))
+            // Active interactive scrub cursor
+            selectedIdx?.let { idx ->
+                val p = points.getOrNull(idx) ?: return@let
+                val sx = (p.offsetMin / safeDur).coerceIn(0f, 1f) * w
+                val sy = h - ((p.hr - minVal) / range) * h
+                drawScrubCursor(sx, sy, h, accentColor)
+            }
         }
     }
 }
@@ -1241,59 +1560,107 @@ private fun OvernightHrGraph(
 @Composable
 private fun OvernightHrvGraph(
     points: List<SleepHrvPoint>,
-    durationMin: Int
+    durationMin: Int,
+    selectedIdx: Int? = null,
+    onSelectIdx: ((Int?) -> Unit)? = null
 ) {
     val safeDur = durationMin.coerceAtLeast(1).toFloat()
-    Canvas(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(84.dp)
-            .clip(RoundedCornerShape(14.dp))
-            .background(CardInner)
-            .padding(horizontal = 10.dp, vertical = 10.dp)
-    ) {
-        val w = size.width
-        val h = size.height
-        val minVal = ((points.minOfOrNull { it.hrvMs } ?: 20) - 8).coerceAtLeast(0).toFloat()
-        val maxVal = (((points.maxOfOrNull { it.hrvMs } ?: 100) + 10).toFloat()).coerceAtLeast(minVal + 20f)
-        val range = (maxVal - minVal).coerceAtLeast(10f)
+    val (minVal, maxVal) = niceAxisBounds(
+        points.map { it.hrvMs.toFloat() },
+        step = 10f,
+        minSpan = 30f,
+        floorZero = true
+    )
 
-        if (50f in minVal..maxVal) {
-            val y50 = h - ((50f - minVal) / range) * h
-            drawLine(
-                color = Color(0xFF334155),
-                start = Offset(0f, y50),
-                end = Offset(w, y50),
-                strokeWidth = 1.dp.toPx(),
-                pathEffect = PathEffect.dashPathEffect(floatArrayOf(6f, 6f), 0f)
-            )
-        }
-
-        for (i in 1 until points.size) {
-            val prev = points[i - 1]
-            val cur = points[i]
-            if (cur.offsetMin - prev.offsetMin <= 75) {
-                val x1 = (prev.offsetMin / safeDur).coerceIn(0f, 1f) * w
-                val y1 = h - ((prev.hrvMs - minVal) / range) * h
-                val x2 = (cur.offsetMin / safeDur).coerceIn(0f, 1f) * w
-                val y2 = h - ((cur.hrvMs - minVal) / range) * h
-                drawLine(
-                    color = SomaTierColors.forHrv(cur.hrvMs, isSleep = true).copy(alpha = 0.9f),
-                    start = Offset(x1, y1),
-                    end = Offset(x2, y2),
-                    strokeWidth = 2.3.dp.toPx(),
-                    cap = StrokeCap.Round
-                )
+    fun nearestIndexForX(xPx: Float, widthPx: Float): Int {
+        val frac = (xPx / widthPx.coerceAtLeast(1f)).coerceIn(0f, 1f)
+        val targetMin = frac * safeDur
+        var bestIdx = 0
+        var bestDist = Float.MAX_VALUE
+        points.forEachIndexed { i, p ->
+            val d = abs(p.offsetMin - targetMin)
+            if (d < bestDist) {
+                bestDist = d
+                bestIdx = i
             }
         }
-        points.forEach { p ->
-            val x = (p.offsetMin / safeDur).coerceIn(0f, 1f) * w
-            val y = h - ((p.hrvMs - minVal) / range) * h
-            drawCircle(
-                color = SomaTierColors.forHrv(p.hrvMs, isSleep = true),
-                radius = 3.2.dp.toPx(),
-                center = Offset(x, y)
-            )
+        return bestIdx
+    }
+
+    ChartWithYAxis(
+        height = 104.dp,
+        topLabel = "${maxVal.roundToInt()}",
+        midLabel = "${((minVal + maxVal) / 2f).roundToInt()}",
+        bottomLabel = "${minVal.roundToInt()}"
+    ) {
+        Canvas(
+            modifier = Modifier
+                .fillMaxWidth()
+                .fillMaxHeight()
+                .pointerInput(points, durationMin) {
+                    detectTapGestures { offset ->
+                        if (onSelectIdx == null || points.isEmpty()) return@detectTapGestures
+                        val idx = nearestIndexForX(offset.x, size.width.toFloat())
+                        onSelectIdx(if (selectedIdx == idx) null else idx)
+                    }
+                }
+                .pointerInput(points, durationMin) {
+                    detectHorizontalDragGestures { change, _ ->
+                        if (onSelectIdx == null || points.isEmpty()) return@detectHorizontalDragGestures
+                        change.consume()
+                        onSelectIdx(nearestIndexForX(change.position.x, size.width.toFloat()))
+                    }
+                }
+        ) {
+            val w = size.width
+            val h = size.height
+            val range = (maxVal - minVal).coerceAtLeast(10f)
+
+            drawChartGridLines(w, h)
+
+            if (50f in minVal..maxVal) {
+                val y50 = h - ((50f - minVal) / range) * h
+                drawLine(
+                    color = Color(0xFF334155),
+                    start = Offset(0f, y50),
+                    end = Offset(w, y50),
+                    strokeWidth = 1.dp.toPx(),
+                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(6f, 6f), 0f)
+                )
+            }
+
+            for (i in 1 until points.size) {
+                val prev = points[i - 1]
+                val cur = points[i]
+                if (cur.offsetMin - prev.offsetMin <= 75) {
+                    val x1 = (prev.offsetMin / safeDur).coerceIn(0f, 1f) * w
+                    val y1 = h - ((prev.hrvMs - minVal) / range) * h
+                    val x2 = (cur.offsetMin / safeDur).coerceIn(0f, 1f) * w
+                    val y2 = h - ((cur.hrvMs - minVal) / range) * h
+                    drawLine(
+                        color = SomaTierColors.forHrv(cur.hrvMs, isSleep = true).copy(alpha = 0.9f),
+                        start = Offset(x1, y1),
+                        end = Offset(x2, y2),
+                        strokeWidth = 2.3.dp.toPx(),
+                        cap = StrokeCap.Round
+                    )
+                }
+            }
+            points.forEach { p ->
+                val x = (p.offsetMin / safeDur).coerceIn(0f, 1f) * w
+                val y = h - ((p.hrvMs - minVal) / range) * h
+                drawCircle(
+                    color = SomaTierColors.forHrv(p.hrvMs, isSleep = true),
+                    radius = 3.dp.toPx(),
+                    center = Offset(x, y)
+                )
+            }
+            selectedIdx?.let { idx ->
+                val p = points.getOrNull(idx) ?: return@let
+                val sx = (p.offsetMin / safeDur).coerceIn(0f, 1f) * w
+                val sy = h - ((p.hrvMs - minVal) / range) * h
+                drawScrubCursor(sx, sy, h, SomaTierColors.forHrv(p.hrvMs, isSleep = true))
+            }
         }
     }
 }

@@ -454,6 +454,53 @@ class SomaHealthDb(context: Context) : SQLiteOpenHelper(
         return prunedRanges
     }
 
+    /**
+     * Removes watch_sleep_samples inside (fromMs..toMs) and recomputes affected daily_hrv rows.
+     */
+    fun pruneWatchSamplesInRange(fromMs: Long, toMs: Long): Int {
+        val db = writableDatabase
+        val deleted = db.delete(
+            "watch_sleep_samples",
+            "timestamp >= ? AND timestamp <= ?",
+            arrayOf(fromMs.toString(), toMs.toString())
+        )
+        if (deleted > 0) {
+            val dayFmt = SimpleDateFormat("yyyy-MM-dd", Locale.US)
+            setOf(dayFmt.format(Date(fromMs)), dayFmt.format(Date(toMs))).forEach { dayIso ->
+                val cal = java.util.Calendar.getInstance().apply {
+                    time = runCatching { dayFmt.parse(dayIso) }.getOrNull() ?: Date(toMs)
+                    set(java.util.Calendar.HOUR_OF_DAY, 0)
+                    set(java.util.Calendar.MINUTE, 0)
+                    set(java.util.Calendar.SECOND, 0)
+                    set(java.util.Calendar.MILLISECOND, 0)
+                }
+                val dayStart = cal.timeInMillis
+                val dayEnd = dayStart + 24 * 3600_000L - 1L
+                val hrvs = mutableListOf<Int>()
+                db.rawQuery(
+                    "SELECT hrv_ms FROM watch_sleep_samples WHERE timestamp >= ? AND timestamp <= ? AND hrv_ms IS NOT NULL",
+                    arrayOf(dayStart.toString(), dayEnd.toString())
+                ).use { c ->
+                    while (c.moveToNext()) {
+                        val v = c.getInt(0)
+                        if (v in 5..220) hrvs.add(v)
+                    }
+                }
+                if (hrvs.isNotEmpty()) {
+                    val cv = ContentValues().apply {
+                        put("day_iso", dayIso)
+                        put("avg_hrv_ms", hrvs.average().toInt())
+                        put("min_hrv_ms", hrvs.min())
+                        put("max_hrv_ms", hrvs.max())
+                        put("sample_count", hrvs.size)
+                    }
+                    db.insertWithOnConflict("daily_hrv", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+                }
+            }
+        }
+        return deleted
+    }
+
     fun insertWatchEventLog(message: String, timestamp: Long = System.currentTimeMillis()) {
         val cv = ContentValues().apply {
             put("timestamp", timestamp)
