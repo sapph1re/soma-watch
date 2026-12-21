@@ -3,8 +3,14 @@ package com.aisling.somawatch
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import androidx.activity.ComponentActivity
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import org.junit.Rule
 import org.junit.Test
@@ -212,4 +218,38 @@ class MobileUiPreviewTest {
 
     @Test
     fun renderStudioTab() = renderTab(CompanionTab.STUDIO, "mobile_tab_studio.png")
+
+    @Test
+    fun renderSleepTrimInline() {
+        val s = sampleState()
+        composeRule.mainClock.autoAdvance = false
+        composeRule.setContent {
+            MaterialTheme(colorScheme = darkColorScheme()) {
+                Box(
+                    modifier = Modifier
+                        .background(Color(0xFF060A12))
+                        .padding(18.dp)
+                ) {
+                    OvernightSleepDynamicsCard(
+                        nights = s.nights,
+                        onTrimNight = { _, _, _, _ -> },
+                        initialTrimMode = true
+                    )
+                }
+            }
+        }
+        composeRule.mainClock.advanceTimeBy(600L)
+        Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+
+        val rootView = composeRule.activity.findViewById<android.view.View>(android.R.id.content)
+        val w = rootView.width.coerceAtLeast(824)
+        val h = rootView.height.coerceAtLeast(1840)
+        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        rootView.draw(Canvas(bmp))
+
+        val dir = File("build/ui_previews").apply { mkdirs() }
+        File(dir, "mobile_sleep_trim_inline.png").outputStream().use {
+            bmp.compress(Bitmap.CompressFormat.PNG, 100, it)
+        }
+    }
 }
