@@ -329,6 +329,37 @@ class SomaHealthDb(context: Context) : SQLiteOpenHelper(
         return inserted
     }
 
+    fun insertWatchHardwareSleepSessionsBatch(jsonArrayStr: String): Int {
+        var inserted = 0
+        runCatching {
+            val arr = JSONArray(jsonArrayStr)
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val startMs = o.optLong("startMs", 0L)
+                val endMs = o.optLong("endMs", 0L)
+                if (startMs <= 0L || endMs <= startMs) continue
+                val durMin = ((endMs - startMs) / 60_000L).toInt()
+                if (durMin < 60 || durMin > 16 * 60) continue
+                // Upsert exact hardware onset..wake bounds; loadRecentSleepNights() automatically
+                // enriches this session with BioActive HR & optical PPG HRV curves inside [startMs..endMs]!
+                upsertSleepSession(
+                    startMs = startMs,
+                    endMs = endMs,
+                    durationMin = durMin,
+                    avgHr = null,
+                    minHr = null,
+                    avgHrvMs = null,
+                    deepMin = 0,
+                    remMin = 0,
+                    lightMin = 0,
+                    awakeMin = 0
+                )
+                inserted++
+            }
+        }
+        return inserted
+    }
+
     fun insertWatchEventLog(message: String, timestamp: Long = System.currentTimeMillis()) {
         val cv = ContentValues().apply {
             put("timestamp", timestamp)
@@ -492,12 +523,17 @@ class SomaHealthDb(context: Context) : SQLiteOpenHelper(
                 val durMin = c.getInt(2)
                 var hrSeries = SleepDynamicsAnalyzer.parseHrSeries(if (c.isNull(10)) null else c.getString(10))
                 var hrvSeries = SleepDynamicsAnalyzer.parseHrvSeries(if (c.isNull(11)) null else c.getString(11))
-                val matchingWatch = watchSamples.filter { it.ts in (startMs - 15 * 60_000L)..(endMs + 15 * 60_000L) }
-                var source = "Health Connect"
+                val deepMin = c.getInt(6)
+                val remMin = c.getInt(7)
+                val lightMin = c.getInt(8)
+                val awakeMin = c.getInt(9)
+                val isWatchHardwareBounds = (deepMin == 0 && remMin == 0 && lightMin == 0 && awakeMin == 0 && hrSeries.isEmpty())
+                val matchingWatch = watchSamples.filter { it.ts in (startMs - 10 * 60_000L)..(endMs + 10 * 60_000L) }
+                var source = if (isWatchHardwareBounds) "Watch Sensor Hub" else "Health Connect"
                 var enriched = false
 
                 if (matchingWatch.isNotEmpty()) {
-                    source = "HC + Watch"
+                    source = if (isWatchHardwareBounds) "Watch Sensor Hub" else "HC + Watch"
                     if (hrSeries.size < 4) {
                         hrSeries = matchingWatch.map { s ->
                             SleepHrPoint(
@@ -539,10 +575,10 @@ class SomaHealthDb(context: Context) : SQLiteOpenHelper(
                         avgHr = avgHr,
                         minHr = minHr,
                         avgHrvMs = avgHrv,
-                        deepMin = c.getInt(6),
-                        remMin = c.getInt(7),
-                        lightMin = c.getInt(8),
-                        awakeMin = c.getInt(9),
+                        deepMin = deepMin,
+                        remMin = remMin,
+                        lightMin = lightMin,
+                        awakeMin = awakeMin,
                         hrSeries = hrSeries,
                         hrvSeries = hrvSeries,
                         analysis = analysis,

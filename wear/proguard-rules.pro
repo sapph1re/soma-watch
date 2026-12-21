@@ -1,6 +1,8 @@
 -keep class com.aisling.somawatch.WearDataLayerService { *; }
 -keep class com.aisling.somawatch.WorkoutForegroundService { *; }
 -keep class com.aisling.somawatch.SomaMonitorService { *; }
+-keep class com.aisling.somawatch.SomaHealthServicesPassiveService { *; }
+-keep class com.aisling.somawatch.SleepAlarmReceiver { *; }
 -keep class com.aisling.somawatch.CardioZoneComplicationService { *; }
 -keep class com.aisling.somawatch.CardioRingComplicationService { *; }
 -keep class com.aisling.somawatch.NoiseComplicationService { *; }
@@ -9,3 +11,4 @@
 -keep class com.aisling.somawatch.BootCompletedReceiver { *; }
 -keep class com.aisling.somawatch.WearMainActivity { *; }
 -dontwarn com.google.android.gms.**
+-dontwarn androidx.health.services.**

@@ -24,41 +24,49 @@ import kotlinx.coroutines.tasks.await
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
-import java.util.Calendar
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
 /**
- * Adaptive, motion-driven overnight HR + optical PPG HRV (RMSSD) logger on Galaxy Watch 8.
+ * Hardware-driven overnight HR + optical PPG HRV (RMSSD) logger on Galaxy Watch 8.
  *
- * No rigid wake-up clock cutoff (works if you sleep until 13:30 after a DnB party AND
- * wakes Auto-Cardio in ~10 seconds if you go for a run at 06:15 AM!):
+ * Uses Wear OS Health Services (`PassiveListenerService` -> `UserActivityState.USER_ACTIVITY_ASLEEP`),
+ * backed directly by Galaxy Watch 8's Exynos Sensor Hub `SLEEP_DETECTION` HAL (the exact same
+ * system engine that Samsung Health uses!).
  *
- * 1) Hardware Step-Counter Sentinel (`TYPE_STEP_COUNTER` on Sensor Hub, ~0 mW extra battery):
- *    - Tracks rolling 60-second step bursts and last sustained walking timestamp.
- *    - While in SLEEP_QUIET: >= 25 steps within 60s IMMEDIATELY exits SLEEP_QUIET,
- *      restores 1 Hz Auto-Cardio HR monitoring, and flushes overnight samples to phone!
- * 2) Sleep Entry (broad rest hours 21:00–13:00 so afternoon desk work never creates fake sleep):
- *    - Enters SLEEP_QUIET only when idle + screen off + resting HR (<78) + <10 steps for 20 min.
- *    - Once asleep, stays in SLEEP_QUIET seamlessly past 13:00 until real waking steps occur!
- * 3) Deep-Doze Wakeup Capture (`AlarmManager.setAndAllowWhileIdle` + 55s PARTIAL_WAKE_LOCK):
- *    - Every 15 min captures a 35s BioActive HR + optical PPG RMSSD HRV window (~4% duty cycle),
- *      leaving the BioActive sensor free 96% of the night for Samsung Health too.
+ * Zero naive "21:00 + sitting still" guessing:
+ * 1) Hardware `USER_ACTIVITY_ASLEEP` (with backdated `stateChangeTime` for true sleep onset):
+ *    - Enters `SLEEP_QUIET`, releases continuous HR so Samsung Health sleep HRV is unblocked,
+ *      triggers an immediate BioActive PPG capture, and schedules 15-min Deep-Doze wakeup captures.
+ * 2) Hardware `USER_ACTIVITY_PASSIVE` / `USER_ACTIVITY_EXERCISE` (or >= 35 steps/60s fast-wake):
+ *    - Finalizes the exact hardware sleep session `(sleepOnsetMs, wakeMs)` -> syncs to phone,
+ *      exits `SLEEP_QUIET`, restores Auto-Cardio HR, and flushes all overnight HR + HRV samples!
  */
 object OvernightSleepLogger {
     private const val TAG = "SomaSleepLogger"
+    private const val PREFS = "soma_hw_sleep_v2"
+    private const val KEY_SUBSCRIBED = "hw_subscribed"
+    private const val KEY_ASLEEP = "hw_asleep"
+    private const val KEY_ONSET_MS = "hw_onset_ms"
+
     private const val QUEUE_FILE = "pending_sleep_samples.json"
     private const val HISTORY_FILE = "sleep_samples_history.json"
+    private const val SESSIONS_QUEUE_FILE = "pending_sleep_sessions.json"
+    private const val SESSIONS_HISTORY_FILE = "sleep_sessions_history.json"
+
     private const val SAMSUNG_HR_RAW_TYPE = 69682
     private const val ALARM_REQ_CODE = 7042
-    private const val NIGHT_INTERVAL_MS = 15 * 60 * 1000L   // 15 min when asleep or in rest window
-    private const val DAY_CHECK_INTERVAL_MS = 30 * 60 * 1000L // 30 min during afternoon work hours
-    private const val CAPTURE_WINDOW_MS = 35_000L           // 35 seconds per capture
+    private const val SLEEP_CAPTURE_INTERVAL_MS = 15 * 60 * 1000L // 15 min during hardware sleep
+    private const val CAPTURE_WINDOW_MS = 35_000L                 // 35 seconds per capture
     private const val WAKELOCK_TIMEOUT_MS = 55_000L
-    private const val STILL_BEFORE_SLEEP_MS = 20 * 60 * 1000L // 20 min without walking before entering sleep
-    private const val WAKE_STEPS_60S_THRESHOLD = 25          // >= 25 steps in 60s -> instant wake-up!
+    private const val WAKE_STEPS_60S_THRESHOLD = 35               // >= 35 steps in 60s -> fast wake for runs
+    private const val MIN_SLEEP_SESSION_MS = 60 * 60 * 1000L      // 60 min minimum sleep session
+    private const val MAX_SLEEP_SESSION_MS = 16 * 60 * 60 * 1000L // 16 h safety ceiling
 
     private val bgScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val captureInProgress = AtomicBoolean(false)
@@ -67,29 +75,75 @@ object OvernightSleepLogger {
     var isNightQuietMode: Boolean = false
         private set
 
-    // Step-counter sentinel state (protected by stepLock)
+    @Volatile
+    private var hardwareSleepSubscribed: Boolean = false
+
+    @Volatile
+    private var isHardwareAsleep: Boolean = false
+
+    @Volatile
+    private var currentSleepOnsetMs: Long = 0L
+
+    @Volatile
+    private var consecutiveZeroHrCaptures: Int = 0
+
+    // Step-counter fast-wake sentinel state (protected by stepLock)
     private val stepLock = Any()
     private var appContext: Context? = null
     private var stepSentinelRegistered = false
     private var lastRawStepCounter = -1f
     private val recentStepDeltas = ArrayDeque<Pair<Long, Int>>(64) // (elapsedMs, deltaSteps)
-    @Volatile
-    private var lastWalkingElapsedMs: Long = 0L
-    @Volatile
-    private var consecutiveZeroHrCaptures: Int = 0
 
     private val stepSentinelListener = object : SensorEventListener {
         override fun onSensorChanged(event: SensorEvent) {
             if (event.sensor.type != Sensor.TYPE_STEP_COUNTER || event.values.isEmpty()) return
             val totalSteps = event.values[0]
-            val nowMs = SystemClock.elapsedRealtime()
-            val steps60s = recordStepCounterReading(totalSteps, nowMs)
+            val nowElapsed = SystemClock.elapsedRealtime()
+            val steps60s = recordStepCounterReading(totalSteps, nowElapsed)
             val ctx = appContext ?: return
-            if (isNightQuietMode && steps60s >= WAKE_STEPS_60S_THRESHOLD) {
-                exitSleepQuietMode(ctx, reason = "Detected waking steps ($steps60s steps/60s)")
+            if ((isNightQuietMode || isHardwareAsleep) && steps60s >= WAKE_STEPS_60S_THRESHOLD) {
+                onHardwareSleepStateChanged(
+                    context = ctx,
+                    isAsleep = false,
+                    stateChangeMs = System.currentTimeMillis(),
+                    sourceReason = "Waking steps ($steps60s/60s)"
+                )
             }
         }
         override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
+    }
+
+    fun isHardwareSleepSubscribed(): Boolean = hardwareSleepSubscribed
+
+    fun setHardwareSleepSubscribed(context: Context, subscribed: Boolean) {
+        hardwareSleepSubscribed = subscribed
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit().putBoolean(KEY_SUBSCRIBED, subscribed).apply()
+    }
+
+    private fun restorePersistedState(ctx: Context) {
+        val prefs = ctx.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        hardwareSleepSubscribed = prefs.getBoolean(KEY_SUBSCRIBED, hardwareSleepSubscribed)
+        val savedAsleep = prefs.getBoolean(KEY_ASLEEP, false)
+        val savedOnset = prefs.getLong(KEY_ONSET_MS, 0L)
+        val now = System.currentTimeMillis()
+        if (savedAsleep && savedOnset > 0L && (now - savedOnset) <= MAX_SLEEP_SESSION_MS) {
+            isHardwareAsleep = true
+            currentSleepOnsetMs = savedOnset
+        } else if (savedAsleep) {
+            // Stale persisted state (>16h) -> clear cleanly
+            persistAsleepState(ctx, asleep = false, onsetMs = 0L)
+        }
+    }
+
+    private fun persistAsleepState(ctx: Context, asleep: Boolean, onsetMs: Long) {
+        isHardwareAsleep = asleep
+        currentSleepOnsetMs = onsetMs
+        ctx.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_ASLEEP, asleep)
+            .putLong(KEY_ONSET_MS, onsetMs)
+            .apply()
     }
 
     /**
@@ -106,20 +160,35 @@ object OvernightSleepLogger {
             if (delta <= 0) return sumStepsInWindowLocked(nowElapsedMs)
             lastRawStepCounter = totalSteps
             recentStepDeltas.addLast(nowElapsedMs to delta)
-            val sum60s = sumStepsInWindowLocked(nowElapsedMs)
-            if (sum60s >= 10) {
-                lastWalkingElapsedMs = nowElapsedMs
-            }
-            return sum60s
+            return sumStepsInWindowLocked(nowElapsedMs)
         }
+    }
+
+    internal fun evaluateHardwareSleepTransitionForTest(
+        currentlyAsleep: Boolean,
+        currentOnsetMs: Long,
+        newIsAsleep: Boolean,
+        stateChangeMs: Long
+    ): Pair<Boolean, Int?> {
+        // Returns (nextAsleep, finalizedSessionDurationMinOrNull)
+        if (newIsAsleep) {
+            return true to null
+        }
+        if (!currentlyAsleep || currentOnsetMs <= 0L) return false to null
+        val durMs = stateChangeMs - currentOnsetMs
+        val validDurMin = if (durMs in MIN_SLEEP_SESSION_MS..MAX_SLEEP_SESSION_MS) {
+            (durMs / 60_000L).toInt()
+        } else null
+        return false to validDurMin
     }
 
     internal fun resetStepStateForTest() {
         synchronized(stepLock) {
             lastRawStepCounter = -1f
             recentStepDeltas.clear()
-            lastWalkingElapsedMs = 0L
             isNightQuietMode = false
+            isHardwareAsleep = false
+            currentSleepOnsetMs = 0L
         }
     }
 
@@ -132,24 +201,19 @@ object OvernightSleepLogger {
         return sum
     }
 
-    fun isSleepEntryHours(hourOfDay: Int = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)): Boolean {
-        // Broad 21:00..13:00 entry window: supports early bedtime, late-night party bedtime (4–6 AM),
-        // and sleeping past noon, while preventing afternoon desk work (13:00–21:00) from faking sleep.
-        return hourOfDay >= 21 || hourOfDay < 13
-    }
-
-    fun hasBeenStillForSleep(nowElapsedMs: Long = SystemClock.elapsedRealtime()): Boolean {
-        val lastWalk = lastWalkingElapsedMs
-        return lastWalk == 0L || (nowElapsedMs - lastWalk) >= STILL_BEFORE_SLEEP_MS
-    }
-
     fun startIfNeeded(context: Context) {
         val ctx = context.applicationContext
         appContext = ctx
+        restorePersistedState(ctx)
         registerStepSentinel(ctx)
-        val firstDelay = if (isSleepEntryHours() || isNightQuietMode) NIGHT_INTERVAL_MS else msUntilNextCheck()
-        scheduleNextAlarm(ctx, firstDelay)
-        Log.i(TAG, "Adaptive sleep logger armed (stepSentinel=$stepSentinelRegistered, nextAlarm=${firstDelay / 1000L}s)")
+        SomaHealthServicesPassiveService.registerAsync(ctx)
+        if (isHardwareAsleep) {
+            scheduleNextAlarm(ctx, SLEEP_CAPTURE_INTERVAL_MS)
+        }
+        Log.i(
+            TAG,
+            "Hardware sleep logger ready (hwSubscribed=$hardwareSleepSubscribed, asleep=$isHardwareAsleep, stepSentinel=$stepSentinelRegistered)"
+        )
     }
 
     fun stop(context: Context? = null) {
@@ -157,15 +221,100 @@ object OvernightSleepLogger {
         val ctx = context?.applicationContext ?: appContext
         if (ctx != null) {
             unregisterStepSentinel(ctx)
-            val am = ctx.getSystemService(Context.ALARM_SERVICE) as? AlarmManager
-            am?.cancel(buildAlarmPendingIntent(ctx))
+            cancelSleepAlarm(ctx)
         }
     }
 
+    /**
+     * If user briefly opens the watch app at 3 AM, pause quiet mode only while UI is open
+     * WITHOUT clearing hardware `isHardwareAsleep` (hardware wake or 35 steps/60s ends sleep).
+     */
     fun onUserOpenedApp(context: Context) {
-        val ctx = context.applicationContext
         if (isNightQuietMode) {
-            exitSleepQuietMode(ctx, reason = "User opened Soma Watch")
+            isNightQuietMode = false
+            SomaBiometricsEngine.exitNightQuietMode(context.applicationContext)
+        }
+    }
+
+    /**
+     * Authoritative entry point called by `SomaHealthServicesPassiveService` when Galaxy Watch 8's
+     * Sensor Hub reports `USER_ACTIVITY_ASLEEP` or wake (`USER_ACTIVITY_PASSIVE` / `EXERCISE`).
+     */
+    fun onHardwareSleepStateChanged(
+        context: Context,
+        isAsleep: Boolean,
+        stateChangeMs: Long,
+        sourceReason: String = "Watch Sensor Hub"
+    ) {
+        val ctx = context.applicationContext
+        appContext = ctx
+        restorePersistedState(ctx)
+        val hhmm = SimpleDateFormat("HH:mm", Locale.US)
+
+        if (isAsleep) {
+            val onsetMs = if (isHardwareAsleep && currentSleepOnsetMs > 0L) {
+                minOf(currentSleepOnsetMs, stateChangeMs)
+            } else {
+                stateChangeMs
+            }
+            val wasAlreadyAsleep = isHardwareAsleep
+            persistAsleepState(ctx, asleep = true, onsetMs = onsetMs)
+            registerStepSentinel(ctx)
+
+            if (!SomaBiometricsEngine.isUiForeground() && SomaBiometricsEngine.state.value.phase == WorkoutPhase.IDLE) {
+                isNightQuietMode = true
+                SomaBiometricsEngine.enterNightQuietMode(ctx)
+            }
+            scheduleNextAlarm(ctx, SLEEP_CAPTURE_INTERVAL_MS)
+
+            if (!wasAlreadyAsleep) {
+                SomaEventLog.record(
+                    ctx,
+                    "Hardware Sleep ON (onset ${hhmm.format(Date(onsetMs))}, $sourceReason) -> 15m PPG",
+                    syncToPhone = true
+                )
+                // Capture an immediate PPG sample right away when hardware confirms sleep!
+                bgScope.launch { runGuardedCaptureAndFlush(ctx) }
+            }
+        } else {
+            val prevOnset = currentSleepOnsetMs
+            val wasAsleep = isHardwareAsleep || isNightQuietMode
+            persistAsleepState(ctx, asleep = false, onsetMs = 0L)
+            cancelSleepAlarm(ctx)
+
+            if (isNightQuietMode) {
+                isNightQuietMode = false
+                SomaBiometricsEngine.exitNightQuietMode(ctx)
+            }
+
+            if (wasAsleep) {
+                val endMs = stateChangeMs.coerceAtLeast(prevOnset)
+                val durMs = if (prevOnset > 0L) endMs - prevOnset else 0L
+                if (prevOnset > 0L && durMs in MIN_SLEEP_SESSION_MS..MAX_SLEEP_SESSION_MS) {
+                    val durMin = (durMs / 60_000L).toInt()
+                    val sessionObj = JSONObject().apply {
+                        put("startMs", prevOnset)
+                        put("endMs", endMs)
+                        put("source", "Watch Sensor Hub")
+                    }
+                    enqueueSleepSession(ctx, sessionObj)
+                    SomaEventLog.record(
+                        ctx,
+                        "Hardware Sleep OFF (${hhmm.format(Date(prevOnset))}–${hhmm.format(Date(endMs))}, ${durMin / 60}h${durMin % 60}m, $sourceReason)",
+                        syncToPhone = true
+                    )
+                } else {
+                    SomaEventLog.record(
+                        ctx,
+                        "Hardware Sleep OFF ($sourceReason)",
+                        syncToPhone = true
+                    )
+                }
+                bgScope.launch {
+                    flushPendingQueue(ctx)
+                    flushPendingSessions(ctx)
+                }
+            }
         }
     }
 
@@ -183,7 +332,7 @@ object OvernightSleepLogger {
             )
         }.getOrDefault(false)
         stepSentinelRegistered = ok
-        Log.i(TAG, "Step-counter wake sentinel registered: $ok (${stepCounter.name})")
+        Log.i(TAG, "Step-counter fast-wake sentinel registered: $ok (${stepCounter.name})")
     }
 
     @Synchronized
@@ -192,25 +341,6 @@ object OvernightSleepLogger {
         val sm = ctx.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
         runCatching { sm?.unregisterListener(stepSentinelListener) }
         stepSentinelRegistered = false
-    }
-
-    private fun exitSleepQuietMode(ctx: Context, reason: String) {
-        if (!isNightQuietMode) return
-        isNightQuietMode = false
-        SomaBiometricsEngine.exitNightQuietMode(ctx)
-        SomaEventLog.record(ctx, "Sleep mode OFF ($reason) -> Auto-Cardio ready", syncToPhone = true)
-        bgScope.launch { flushPendingQueue(ctx) }
-    }
-
-    private fun msUntilNextCheck(): Long {
-        if (isSleepEntryHours() || isNightQuietMode) return NIGHT_INTERVAL_MS
-        val target = Calendar.getInstance().apply {
-            set(Calendar.HOUR_OF_DAY, 21)
-            set(Calendar.MINUTE, 0)
-            set(Calendar.SECOND, 5)
-        }
-        val diff = target.timeInMillis - System.currentTimeMillis()
-        return if (diff in 60_000L..DAY_CHECK_INTERVAL_MS) diff else DAY_CHECK_INTERVAL_MS
     }
 
     private fun buildAlarmPendingIntent(ctx: Context): PendingIntent {
@@ -237,77 +367,68 @@ object OvernightSleepLogger {
         }
     }
 
+    private fun cancelSleepAlarm(ctx: Context) {
+        val am = ctx.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
+        runCatching { am.cancel(buildAlarmPendingIntent(ctx)) }
+    }
+
     /**
-     * Executed by SleepAlarmReceiver under goAsync(). Holds a short PARTIAL_WAKE_LOCK
-     * so Exynos Wear OS cannot suspend mid-capture.
+     * Executed by SleepAlarmReceiver under goAsync() ONLY while hardware `isHardwareAsleep == true`.
+     * Holds a short PARTIAL_WAKE_LOCK so Exynos Wear OS cannot suspend mid-capture.
      */
     suspend fun handleAlarmTick(ctx: Context) {
-        appContext = ctx.applicationContext
-        registerStepSentinel(ctx)
-        val nextDelay = if (isSleepEntryHours() || isNightQuietMode) NIGHT_INTERVAL_MS else msUntilNextCheck()
-        scheduleNextAlarm(ctx, nextDelay)
+        val appCtx = ctx.applicationContext
+        appContext = appCtx
+        restorePersistedState(appCtx)
+        registerStepSentinel(appCtx)
+        SomaHealthServicesPassiveService.registerAsync(appCtx)
 
+        if (!isHardwareAsleep) {
+            // Never record fake pre-sleep samples when Galaxy Watch 8 Sensor Hub says user is awake!
+            cancelSleepAlarm(appCtx)
+            flushPendingQueue(appCtx)
+            flushPendingSessions(appCtx)
+            return
+        }
+
+        // Schedule next 15-min capture while hardware sleep continues
+        scheduleNextAlarm(appCtx, SLEEP_CAPTURE_INTERVAL_MS)
+
+        // Ensure HEALTH FGS is alive so Android 16 permits background BODY_SENSORS capture
+        if (!SomaMonitorService.isRunning && SomaMonitorService.hasHealthFgsPermission(appCtx)) {
+            SomaMonitorService.start(appCtx)
+        }
+
+        val bio = SomaBiometricsEngine.state.value
+        if (bio.phase != WorkoutPhase.IDLE || SomaBiometricsEngine.isUiForeground()) {
+            return
+        }
+
+        if (!isNightQuietMode) {
+            isNightQuietMode = true
+            SomaBiometricsEngine.enterNightQuietMode(appCtx)
+        }
+        runGuardedCaptureAndFlush(appCtx)
+    }
+
+    private suspend fun runGuardedCaptureAndFlush(ctx: Context) {
         val pm = ctx.getSystemService(Context.POWER_SERVICE) as PowerManager
         val wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "somawatch:OvernightSleepLogger").apply {
             setReferenceCounted(false)
         }
-
         try {
             wakeLock.acquire(WAKELOCK_TIMEOUT_MS)
-            val bio = SomaBiometricsEngine.state.value
-            val nowElapsed = SystemClock.elapsedRealtime()
-            val recentSteps60s = synchronized(stepLock) { sumStepsInWindowLocked(nowElapsed) }
-
-            val canStayAsleep = isNightQuietMode &&
-                bio.phase == WorkoutPhase.IDLE &&
-                !SomaBiometricsEngine.isUiForeground() &&
-                !bio.isMovingActively &&
-                recentSteps60s < WAKE_STEPS_60S_THRESHOLD
-
-            // Self-heal: if SomaMonitorService (HEALTH FGS) was killed after an OS/app restart,
-            // revive it in HEALTH-only mode so Android 16 permits BODY_SENSORS overnight capture!
-            if (!SomaMonitorService.isRunning && SomaMonitorService.hasHealthFgsPermission(ctx)) {
-                SomaMonitorService.start(ctx)
-            }
-
-            val canEnterSleep = !isNightQuietMode &&
-                isSleepEntryHours() &&
-                bio.phase == WorkoutPhase.IDLE &&
-                !SomaBiometricsEngine.isUiForeground() &&
-                !bio.isMovingActively &&
-                hasBeenStillForSleep(nowElapsed) &&
-                (bio.currentHr == 0 || bio.currentHr < 84)
-
-            if (canStayAsleep || canEnterSleep) {
-                if (!isNightQuietMode) {
-                    isNightQuietMode = true
-                    SomaBiometricsEngine.enterNightQuietMode(ctx)
-                    SomaEventLog.record(ctx, "Adaptive sleep mode ON (still >=20m, HR=${bio.currentHr}) -> 15m PPG logger")
-                }
-                var capturedHr: Int? = null
-                if (captureInProgress.compareAndSet(false, true)) {
-                    try {
-                        capturedHr = captureWindow(ctx)
-                    } finally {
-                        captureInProgress.set(false)
-                    }
-                }
-                flushPendingQueue(ctx)
-
-                // If overnight sample shows clearly awake HR (>=88) + steps, exit sleep mode immediately
-                val stepsAfter = synchronized(stepLock) { sumStepsInWindowLocked(SystemClock.elapsedRealtime()) }
-                if ((capturedHr != null && capturedHr >= 88 && stepsAfter >= 8) || stepsAfter >= WAKE_STEPS_60S_THRESHOLD) {
-                    exitSleepQuietMode(ctx, reason = "Awake HR=${capturedHr ?: 0} / steps=$stepsAfter")
-                }
-            } else {
-                if (isNightQuietMode) {
-                    exitSleepQuietMode(ctx, reason = "Activity or foreground UI")
-                } else {
-                    flushPendingQueue(ctx)
+            if (captureInProgress.compareAndSet(false, true)) {
+                try {
+                    captureWindow(ctx)
+                } finally {
+                    captureInProgress.set(false)
                 }
             }
+            flushPendingQueue(ctx)
+            flushPendingSessions(ctx)
         } catch (e: Exception) {
-            Log.e(TAG, "handleAlarmTick error: ${e.localizedMessage}", e)
+            Log.e(TAG, "runGuardedCaptureAndFlush error: ${e.localizedMessage}", e)
         } finally {
             if (wakeLock.isHeld) runCatching { wakeLock.release() }
         }
@@ -400,7 +521,6 @@ object OvernightSleepLogger {
         consecutiveZeroHrCaptures = 0
         val medianHr = cleanHr[cleanHr.size / 2]
 
-        // Artifact-filtered RMSSD from captured IBIs
         val rawIbis = synchronized(ibis) { ibis.toList() }
         val filteredIbis = mutableListOf<Double>()
         for (ibi in rawIbis) {
@@ -437,10 +557,16 @@ object OvernightSleepLogger {
         appendToJsonArrayFile(File(ctx.filesDir, HISTORY_FILE), sample, maxItems = 400)
     }
 
-    private fun appendToJsonArrayFile(file: File, sample: JSONObject, maxItems: Int) {
+    @Synchronized
+    private fun enqueueSleepSession(ctx: Context, session: JSONObject) {
+        appendToJsonArrayFile(File(ctx.filesDir, SESSIONS_QUEUE_FILE), session, maxItems = 20)
+        appendToJsonArrayFile(File(ctx.filesDir, SESSIONS_HISTORY_FILE), session, maxItems = 40)
+    }
+
+    private fun appendToJsonArrayFile(file: File, item: JSONObject, maxItems: Int) {
         runCatching {
             val arr = if (file.exists()) runCatching { JSONArray(file.readText()) }.getOrDefault(JSONArray()) else JSONArray()
-            arr.put(sample)
+            arr.put(item)
             val trimmed = JSONArray()
             val startIdx = (arr.length() - maxItems).coerceAtLeast(0)
             for (i in startIdx until arr.length()) trimmed.put(arr.get(i))
@@ -454,14 +580,39 @@ object OvernightSleepLogger {
         val text = synchronized(this) { runCatching { file.readText() }.getOrNull() } ?: return
         if (text.length < 5) return
 
-        val sent = sendBatchToPhone(ctx, text)
+        val sent = sendMessageToPhone(ctx, "/soma/sleep_samples_batch", text)
         if (sent) {
             synchronized(this) { runCatching { file.delete() } }
             Log.i(TAG, "Flushed overnight sleep samples batch to phone")
         }
     }
 
+    suspend fun flushPendingSessions(ctx: Context) {
+        val file = File(ctx.filesDir, SESSIONS_QUEUE_FILE)
+        if (!file.exists()) return
+        val text = synchronized(this) { runCatching { file.readText() }.getOrNull() } ?: return
+        if (text.length < 5) return
+
+        val sent = sendMessageToPhone(ctx, "/soma/sleep_session_bounds_batch", text)
+        if (sent) {
+            synchronized(this) { runCatching { file.delete() } }
+            Log.i(TAG, "Flushed hardware sleep session bounds to phone")
+        }
+    }
+
     suspend fun syncFullHistoryToPhone(ctx: Context) {
+        // 1. Sync hardware sleep session bounds first so phone clips curves to true onset..wake
+        val sessHist = File(ctx.filesDir, SESSIONS_HISTORY_FILE)
+        val sessText = synchronized(this) {
+            if (sessHist.exists()) runCatching { sessHist.readText() }.getOrNull() else null
+        }
+        if (!sessText.isNullOrBlank() && sessText.length >= 5) {
+            if (sendMessageToPhone(ctx, "/soma/sleep_session_bounds_batch", sessText)) {
+                synchronized(this) { runCatching { File(ctx.filesDir, SESSIONS_QUEUE_FILE).delete() } }
+            }
+        }
+
+        // 2. Sync all archived PPG HR/HRV samples
         val histFile = File(ctx.filesDir, HISTORY_FILE)
         val queueFile = File(ctx.filesDir, QUEUE_FILE)
         val text = synchronized(this) {
@@ -479,24 +630,24 @@ object OvernightSleepLogger {
         val count = arr.length()
         val latestTs = if (count > 0) arr.optJSONObject(count - 1)?.optLong("timestamp", 0L) ?: 0L else 0L
         val latestStr = if (latestTs > 0L) {
-            java.text.SimpleDateFormat("MM-dd HH:mm", java.util.Locale.US).format(java.util.Date(latestTs))
+            SimpleDateFormat("MM-dd HH:mm", Locale.US).format(Date(latestTs))
         } else {
             "none"
         }
-        val sent = sendBatchToPhone(ctx, text)
+        val sent = sendMessageToPhone(ctx, "/soma/sleep_samples_batch", text)
         if (sent) {
             synchronized(this) { runCatching { queueFile.delete() } }
             SomaEventLog.record(ctx, "Synced $count watch sleep sample(s) (latest $latestStr)")
         }
     }
 
-    private suspend fun sendBatchToPhone(ctx: Context, jsonArrayText: String): Boolean {
+    private suspend fun sendMessageToPhone(ctx: Context, path: String, payload: String): Boolean {
         return runCatching {
             val nodes = Wearable.getNodeClient(ctx).connectedNodes.await()
             if (nodes.isEmpty()) return@runCatching false
             nodes.forEach { node ->
                 Wearable.getMessageClient(ctx)
-                    .sendMessage(node.id, "/soma/sleep_samples_batch", jsonArrayText.toByteArray(Charsets.UTF_8))
+                    .sendMessage(node.id, path, payload.toByteArray(Charsets.UTF_8))
                     .await()
             }
             true

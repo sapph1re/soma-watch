@@ -26,6 +26,7 @@
         <intent>
             <action android:name="android.speech.action.RECOGNIZE_SPEECH" />
         </intent>
+        <package android:name="com.google.android.wearable.healthservices" />
     </queries>
 
     <application
@@ -65,6 +66,11 @@
             android:name=".SomaMonitorService"
             android:exported="false"
             android:foregroundServiceType="health|microphone" />
+
+        <service
+            android:name=".SomaHealthServicesPassiveService"
+            android:exported="true"
+            android:permission="com.google.android.wearable.healthservices.permission.PASSIVE_DATA_BINDING" />
 
         <service
             android:name=".CardioZoneComplicationService"

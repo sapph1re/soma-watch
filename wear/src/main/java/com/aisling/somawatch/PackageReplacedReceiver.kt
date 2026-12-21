@@ -54,8 +54,9 @@ class PackageReplacedReceiver : BroadcastReceiver() {
             ).requestUpdateAll()
         }
 
-        // Re-arm overnight sleep logger + passive background Auto-Cardio & Noise monitor after OTA update
+        // Re-arm hardware sleep detection + passive background Auto-Cardio & Noise monitor after OTA update
         runCatching {
+            SomaHealthServicesPassiveService.registerAsync(context.applicationContext, force = true)
             if (SomaMonitorService.hasHealthFgsPermission(context)) {
                 OvernightSleepLogger.startIfNeeded(context.applicationContext)
             }

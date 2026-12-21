@@ -12,7 +12,8 @@ import android.util.Log
 class BootCompletedReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action != Intent.ACTION_BOOT_COMPLETED) return
-        Log.i("SomaBoot", "ACTION_BOOT_COMPLETED -> starting SomaMonitorService if permitted")
+        Log.i("SomaBoot", "ACTION_BOOT_COMPLETED -> starting SomaMonitorService & hardware sleep listener")
+        SomaHealthServicesPassiveService.registerAsync(context.applicationContext, force = true)
         if (SomaBiometricsStore.isAutoDetectEnabled(context) || SomaMonitorService.hasMicPermission(context)) {
             SomaMonitorService.start(context.applicationContext)
         }

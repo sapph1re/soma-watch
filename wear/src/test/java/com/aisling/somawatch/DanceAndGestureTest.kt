@@ -138,25 +138,43 @@ class DanceAndGestureTest {
     }
 
     @Test
-    fun adaptiveSleepStepSentinelDetectsStillnessAndInstantWakeUp() {
+    fun hardwareSleepTransitionsAndFastWakeStepBurstWorkAccurately() {
         OvernightSleepLogger.resetStepStateForTest()
         val t0 = 1_000_000L
         // Seed initial step counter
         assertEquals(0, OvernightSleepLogger.recordStepCounterReading(1000f, t0))
-        assertTrue(OvernightSleepLogger.hasBeenStillForSleep(t0))
 
-        // Walk 30 steps in 30s -> no longer still, burst >= 25 wakes instantly
-        val burst = OvernightSleepLogger.recordStepCounterReading(1030f, t0 + 30_000L)
-        assertEquals(30, burst)
-        assertFalse(OvernightSleepLogger.hasBeenStillForSleep(t0 + 60_000L))
+        // Walk 38 steps in 30s -> fast-wake threshold (>= 35 steps/60s)
+        val burst = OvernightSleepLogger.recordStepCounterReading(1038f, t0 + 30_000L)
+        assertEquals(38, burst)
 
-        // After 21 minutes without steps -> eligible to enter sleep mode again
-        assertTrue(OvernightSleepLogger.hasBeenStillForSleep(t0 + 30_000L + 21 * 60_000L))
+        // Hardware sleep onset -> wake after 7h 45m produces valid 465m session
+        val onset = 1_797_700_000_000L
+        val (asleepNow, durOnEnter) = OvernightSleepLogger.evaluateHardwareSleepTransitionForTest(
+            currentlyAsleep = false,
+            currentOnsetMs = 0L,
+            newIsAsleep = true,
+            stateChangeMs = onset
+        )
+        assertTrue(asleepNow)
+        assertEquals(null, durOnEnter)
 
-        // Broad entry window: 21:00..12:59 true, afternoon desk work 14:00 false
-        assertTrue(OvernightSleepLogger.isSleepEntryHours(22))
-        assertTrue(OvernightSleepLogger.isSleepEntryHours(6))
-        assertTrue(OvernightSleepLogger.isSleepEntryHours(12))
-        assertFalse(OvernightSleepLogger.isSleepEntryHours(15))
+        val (awakeNow, durOnWake) = OvernightSleepLogger.evaluateHardwareSleepTransitionForTest(
+            currentlyAsleep = true,
+            currentOnsetMs = onset,
+            newIsAsleep = false,
+            stateChangeMs = onset + 465 * 60_000L
+        )
+        assertFalse(awakeNow)
+        assertEquals(465, durOnWake)
+
+        // Short 20-min false micro-nap (< 60 min) is NOT recorded as a full night
+        val (_, shortDur) = OvernightSleepLogger.evaluateHardwareSleepTransitionForTest(
+            currentlyAsleep = true,
+            currentOnsetMs = onset,
+            newIsAsleep = false,
+            stateChangeMs = onset + 20 * 60_000L
+        )
+        assertEquals(null, shortDur)
     }
 }

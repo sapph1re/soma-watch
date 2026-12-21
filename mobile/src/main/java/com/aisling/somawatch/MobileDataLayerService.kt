@@ -56,6 +56,17 @@ class MobileDataLayerService : WearableListenerService() {
                     }
                 }
             }
+            "/soma/sleep_session_bounds_batch" -> {
+                runCatching {
+                    val db = SomaHealthDb.get(this)
+                    val count = db.insertWatchHardwareSleepSessionsBatch(payload)
+                    if (count > 0) {
+                        db.writeExportFile(this)
+                        SomaMobileState.refreshFromDb(db)
+                        SomaMobileState.recordWatchMessage("Hardware Sleep bounds synced ($count night(s))")
+                    }
+                }
+            }
             "/soma/watch_event_log" -> {
                 runCatching {
                     val db = SomaHealthDb.get(this)
