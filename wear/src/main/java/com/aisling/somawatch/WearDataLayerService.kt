@@ -52,6 +52,21 @@ class WearDataLayerService : WearableListenerService() {
                     OvernightSleepLogger.syncFullHistoryToPhone(applicationContext)
                 }
             }
+            "/soma/prune_sleep_samples" -> {
+                runCatching {
+                    val root = org.json.JSONObject(payload)
+                    val arr = root.optJSONArray("ranges") ?: return@runCatching
+                    val ranges = buildList {
+                        for (i in 0 until arr.length()) {
+                            val pair = arr.optJSONArray(i) ?: continue
+                            if (pair.length() >= 2) {
+                                add(pair.getLong(0) to pair.getLong(1))
+                            }
+                        }
+                    }
+                    OvernightSleepLogger.pruneSamplesInRanges(applicationContext, ranges)
+                }
+            }
             "/soma/request_weekly_sync" -> {
                 SomaBiometricsEngine.syncWeeklyTotalsToPhone(applicationContext)
             }

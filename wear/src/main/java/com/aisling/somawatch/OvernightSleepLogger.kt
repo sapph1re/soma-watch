@@ -641,6 +641,56 @@ object OvernightSleepLogger {
         }
     }
 
+    /**
+     * Permanently removes pruned/trimmed sleep timestamps from both watch history and queue
+     * so trimmed pre-sleep windows never resurrect on future Sync Sleep calls.
+     */
+    @Synchronized
+    fun pruneSamplesInRanges(ctx: Context, ranges: List<Pair<Long, Long>>): Int {
+        if (ranges.isEmpty()) return 0
+        var removedTotal = 0
+        listOf(HISTORY_FILE, QUEUE_FILE).forEach { fileName ->
+            val file = File(ctx.filesDir, fileName)
+            if (!file.exists()) return@forEach
+            runCatching {
+                val arr = JSONArray(file.readText())
+                val kept = JSONArray()
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val ts = obj.optLong("timestamp", 0L)
+                    val drop = ranges.any { (from, to) -> ts in from..to }
+                    if (drop) {
+                        if (fileName == HISTORY_FILE) removedTotal++
+                    } else {
+                        kept.put(obj)
+                    }
+                }
+                file.writeText(kept.toString())
+            }
+        }
+        // Also prune overlapping hardware sleep session bounds if whole night was deleted
+        listOf(SESSIONS_HISTORY_FILE, SESSIONS_QUEUE_FILE).forEach { fileName ->
+            val file = File(ctx.filesDir, fileName)
+            if (!file.exists()) return@forEach
+            runCatching {
+                val arr = JSONArray(file.readText())
+                val kept = JSONArray()
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val s = obj.optLong("startMs", 0L)
+                    val e = obj.optLong("endMs", 0L)
+                    val drop = ranges.any { (from, to) -> s >= from && e <= to }
+                    if (!drop) kept.put(obj)
+                }
+                file.writeText(kept.toString())
+            }
+        }
+        if (removedTotal > 0) {
+            SomaEventLog.record(ctx, "Pruned $removedTotal trimmed sleep sample(s) on watch", syncToPhone = true)
+        }
+        return removedTotal
+    }
+
     private suspend fun sendMessageToPhone(ctx: Context, path: String, payload: String): Boolean {
         return runCatching {
             val nodes = Wearable.getNodeClient(ctx).connectedNodes.await()

@@ -385,6 +385,17 @@ fun SomaCompanionScreen() {
             scope.launch { syncGoalsToWatch(context, maxHr, z2Goal, vigGoal, noiseDb) }
         },
         onSyncHealthConnect = { triggerHealthConnectSync() },
+        onTrimSleepNight = { origStart, origEnd, newStart, newEnd ->
+            scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                val db = SomaHealthDb.get(context)
+                val prunedRanges = db.trimOrDeleteSleepNight(origStart, origEnd, newStart, newEnd)
+                db.writeExportFile(context)
+                SomaMobileState.refreshFromDb(db)
+                if (prunedRanges.isNotEmpty()) {
+                    pushPruneSleepRangesToWatch(context, prunedRanges)
+                }
+            }
+        },
         onOpenHealthConnectSettings = {
             runCatching { context.startActivity(HealthConnectManager.createHealthConnectSettingsIntent()) }
         },
@@ -511,6 +522,7 @@ fun SomaCompanionScaffold(
     onNoiseDbChange: (String) -> Unit = {},
     onSaveGoals: () -> Unit = {},
     onSyncHealthConnect: () -> Unit = {},
+    onTrimSleepNight: (Long, Long, Long?, Long?) -> Unit = { _, _, _, _ -> },
     onOpenHealthConnectSettings: () -> Unit = {},
     onRefreshWatch: () -> Unit = {},
     onPingWatch: () -> Unit = {},
@@ -690,6 +702,7 @@ fun SomaCompanionScaffold(
                     hcStatus = hcStatus,
                     isSyncingHc = isSyncingHc,
                     onSyncHealthConnect = onSyncHealthConnect,
+                    onTrimSleepNight = onTrimSleepNight,
                     onOpenHealthConnectSettings = onOpenHealthConnectSettings
                 )
 
@@ -983,9 +996,10 @@ private fun SleepTabContent(
     hcStatus: String,
     isSyncingHc: Boolean = false,
     onSyncHealthConnect: () -> Unit,
+    onTrimSleepNight: (Long, Long, Long?, Long?) -> Unit = { _, _, _, _ -> },
     onOpenHealthConnectSettings: () -> Unit
 ) {
-    OvernightSleepDynamicsCard(nights = sleepNights)
+    OvernightSleepDynamicsCard(nights = sleepNights, onTrimNight = onTrimSleepNight)
 
     Sleep30DayTrendCard(dailyHrv = dailyHrvTrend, nights = sleepNights)
 
@@ -1728,6 +1742,23 @@ private suspend fun pushDanceAudioDebugToggle(context: Context, enabled: Boolean
                 .await()
         }
         SomaMobileState.recordWatchMessage("Dance Audio Debug WAV: ${if (enabled) "ON" else "OFF"}")
+    }
+}
+
+private suspend fun pushPruneSleepRangesToWatch(context: Context, ranges: List<Pair<Long, Long>>) {
+    runCatching {
+        val arr = org.json.JSONArray()
+        ranges.forEach { (from, to) ->
+            arr.put(org.json.JSONArray().put(from).put(to))
+        }
+        val payload = org.json.JSONObject().put("ranges", arr).toString()
+        val nodes = Wearable.getNodeClient(context).connectedNodes.await()
+        nodes.forEach { node ->
+            Wearable.getMessageClient(context)
+                .sendMessage(node.id, "/soma/prune_sleep_samples", payload.toByteArray(Charsets.UTF_8))
+                .await()
+        }
+        SomaMobileState.recordWatchMessage("Trimmed sleep window & synced prune to Watch 8")
     }
 }
 

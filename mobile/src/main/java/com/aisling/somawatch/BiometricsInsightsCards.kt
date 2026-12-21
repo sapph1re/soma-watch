@@ -21,20 +21,28 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoGraph
 import androidx.compose.material.icons.automirrored.rounded.DirectionsRun
+import androidx.compose.material.icons.rounded.ContentCut
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.NightsStay
 import androidx.compose.material.icons.rounded.Timeline
 import androidx.compose.material.icons.rounded.WarningAmber
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -476,9 +484,11 @@ fun RecoveryKineticsCard(
 
 @Composable
 fun OvernightSleepDynamicsCard(
-    nights: List<SleepNightDetail>
+    nights: List<SleepNightDetail>,
+    onTrimNight: ((origStartMs: Long, origEndMs: Long, newStartMs: Long?, newEndMs: Long?) -> Unit)? = null
 ) {
     var selectedIdx by remember(nights.size) { mutableIntStateOf(0) }
+    var showTrimDialog by remember { mutableStateOf(false) }
     val dayFmt = remember { SimpleDateFormat("MMM dd", Locale.US) }
     val clockFmt = remember { SimpleDateFormat("HH:mm", Locale.US) }
 
@@ -546,30 +556,79 @@ fun OvernightSleepDynamicsCard(
             val night = displayNights[safeIdx]
             val analysis = night.analysis
 
-            // Night Selector Pills
+            // Night Selector Pills + Trim Button
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                displayNights.forEachIndexed { idx, n ->
-                    val isSel = idx == safeIdx
-                    Surface(
-                        shape = RoundedCornerShape(50),
-                        color = if (isSel) SomaTierColors.Top.copy(alpha = 0.18f) else CardInner,
-                        border = BorderStroke(1.dp, if (isSel) SomaTierColors.Top else CardStroke),
-                        modifier = Modifier.clickable { selectedIdx = idx }
-                    ) {
-                        Text(
-                            text = dayFmt.format(Date(n.endMs)),
-                            color = if (isSel) SomaTierColors.Top else InkSecondary,
-                            fontSize = 12.sp,
-                            fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
-                        )
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    displayNights.forEachIndexed { idx, n ->
+                        val isSel = idx == safeIdx
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = if (isSel) SomaTierColors.Top.copy(alpha = 0.18f) else CardInner,
+                            border = BorderStroke(1.dp, if (isSel) SomaTierColors.Top else CardStroke),
+                            modifier = Modifier.clickable { selectedIdx = idx }
+                        ) {
+                            Text(
+                                text = dayFmt.format(Date(n.endMs)),
+                                color = if (isSel) SomaTierColors.Top else InkSecondary,
+                                fontSize = 12.sp,
+                                fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+                            )
+                        }
                     }
                 }
+                if (onTrimNight != null) {
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = CardInner,
+                        border = BorderStroke(1.dp, CardStroke),
+                        modifier = Modifier.clickable { showTrimDialog = true }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.ContentCut,
+                                contentDescription = "Trim sleep window",
+                                tint = InkSecondary,
+                                modifier = Modifier.size(13.dp)
+                            )
+                            Text(
+                                text = "Trim",
+                                color = InkSecondary,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (showTrimDialog && onTrimNight != null) {
+                TrimSleepWindowDialog(
+                    night = night,
+                    onDismiss = { showTrimDialog = false },
+                    onApplyTrim = { newStart, newEnd ->
+                        showTrimDialog = false
+                        onTrimNight(night.startMs, night.endMs, newStart, newEnd)
+                    },
+                    onDeleteNight = {
+                        showTrimDialog = false
+                        onTrimNight(night.startMs, night.endMs, null, null)
+                    }
+                )
             }
 
             // KPI Row
@@ -1237,6 +1296,156 @@ private fun OvernightHrvGraph(
             )
         }
     }
+}
+
+@Composable
+private fun TrimSleepWindowDialog(
+    night: SleepNightDetail,
+    onDismiss: () -> Unit,
+    onApplyTrim: (Long, Long) -> Unit,
+    onDeleteNight: () -> Unit
+) {
+    val step15 = 15 * 60_000L
+    val minDur = 60 * 60_000L
+    var newStartMs by remember(night.startMs) { mutableLongStateOf(night.startMs) }
+    var newEndMs by remember(night.endMs) { mutableLongStateOf(night.endMs) }
+    val clockFmt = remember { SimpleDateFormat("HH:mm", Locale.US) }
+    val dateFmt = remember { SimpleDateFormat("EEE, MMM dd", Locale.US) }
+    val durMin = ((newEndMs - newStartMs) / 60_000L).toInt().coerceAtLeast(0)
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = Color(0xFF0E1624),
+        titleContentColor = InkPrimary,
+        textContentColor = InkSecondary,
+        title = {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = "Trim Sleep Window",
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = InkPrimary
+                )
+                Text(
+                    text = "${dateFmt.format(Date(night.endMs))} • ${durMin / 60}h ${durMin % 60}m",
+                    fontSize = 12.sp,
+                    color = SomaTierColors.Top
+                )
+            }
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                Text(
+                    text = "Remove awake time before sleep onset or after waking. Trimmed samples are also pruned from Galaxy Watch 8.",
+                    fontSize = 12.sp,
+                    color = InkSecondary,
+                    lineHeight = 16.sp
+                )
+
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Fell Asleep", color = InkSecondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            text = clockFmt.format(Date(newStartMs)),
+                            color = InkPrimary,
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = { newStartMs = (newStartMs - step15).coerceAtLeast(night.startMs) },
+                            enabled = newStartMs > night.startMs,
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(10.dp)
+                        ) { Text("-15m", fontSize = 11.sp) }
+                        OutlinedButton(
+                            onClick = { newStartMs = (newStartMs + step15).coerceAtMost(newEndMs - minDur) },
+                            enabled = newStartMs + step15 <= newEndMs - minDur,
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(10.dp)
+                        ) { Text("+15m", fontSize = 11.sp) }
+                        OutlinedButton(
+                            onClick = { newStartMs = (newStartMs + 4 * step15).coerceAtMost(newEndMs - minDur) },
+                            enabled = newStartMs + 4 * step15 <= newEndMs - minDur,
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(10.dp)
+                        ) { Text("+1h", fontSize = 11.sp) }
+                    }
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Woke Up", color = InkSecondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            text = clockFmt.format(Date(newEndMs)),
+                            color = InkPrimary,
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = { newEndMs = (newEndMs - 4 * step15).coerceAtLeast(newStartMs + minDur) },
+                            enabled = newEndMs - 4 * step15 >= newStartMs + minDur,
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(10.dp)
+                        ) { Text("-1h", fontSize = 11.sp) }
+                        OutlinedButton(
+                            onClick = { newEndMs = (newEndMs - step15).coerceAtLeast(newStartMs + minDur) },
+                            enabled = newEndMs - step15 >= newStartMs + minDur,
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(10.dp)
+                        ) { Text("-15m", fontSize = 11.sp) }
+                        OutlinedButton(
+                            onClick = { newEndMs = (newEndMs + step15).coerceAtMost(night.endMs) },
+                            enabled = newEndMs < night.endMs,
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(10.dp)
+                        ) { Text("+15m", fontSize = 11.sp) }
+                    }
+                }
+
+                TextButton(
+                    onClick = onDeleteNight,
+                    colors = ButtonDefaults.textButtonColors(contentColor = Color(0xFFF43F5E))
+                ) {
+                    Icon(Icons.Rounded.DeleteOutline, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Delete Entire Night", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onApplyTrim(newStartMs, newEndMs) },
+                enabled = (newStartMs != night.startMs || newEndMs != night.endMs),
+                shape = RoundedCornerShape(10.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = SomaTierColors.Top, contentColor = Color.Black)
+            ) {
+                Text("Save Trim", fontWeight = FontWeight.Bold)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel", color = InkSecondary)
+            }
+        }
+    )
 }
 
 @Composable
