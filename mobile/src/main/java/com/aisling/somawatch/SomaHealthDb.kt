@@ -644,6 +644,25 @@ class SomaHealthDb(context: Context) : SQLiteOpenHelper(
         return out
     }
 
+    private fun loadTelemetrySamplesInRange(fromMs: Long, toMs: Long): List<RawWatchSleepSample> {
+        val out = mutableListOf<RawWatchSleepSample>()
+        readableDatabase.rawQuery(
+            "SELECT timestamp, hr, hrv_ms FROM telemetry_samples WHERE timestamp >= ? AND timestamp <= ? ORDER BY timestamp ASC",
+            arrayOf(fromMs.toString(), toMs.toString())
+        ).use { c ->
+            while (c.moveToNext()) {
+                out.add(
+                    RawWatchSleepSample(
+                        ts = c.getLong(0),
+                        hr = c.getInt(1),
+                        hrvMs = if (c.isNull(2)) null else c.getInt(2)
+                    )
+                )
+            }
+        }
+        return out
+    }
+
     fun loadRecentSleepNights(limit: Int = 14): List<SleepNightDetail> {
         val watchSamples = loadWatchSleepSamplesSince(System.currentTimeMillis() - 35L * 24L * 3600_000L)
         val hcNights = mutableListOf<SleepNightDetail>()
@@ -695,6 +714,48 @@ class SomaHealthDb(context: Context) : SQLiteOpenHelper(
                     if (watchHrvPts.size > hrvSeries.size) {
                         hrvSeries = watchHrvPts
                         enriched = true
+                    }
+                }
+
+                // Fallback recovery: if watch_sleep_samples was sparse (<4 pts) for a recorded sleep window,
+                // backfill overnight HR (and dynamic HRV if updated) from 3-min telemetry_samples in SQLite!
+                if (hrSeries.size < 4) {
+                    val telePts = loadTelemetrySamplesInRange(startMs - 5 * 60_000L, endMs + 5 * 60_000L)
+                    if (telePts.size >= 4) {
+                        // Bucket into 15-minute bins (median HR per bin) for clean overnight curve
+                        val hrByBin = linkedMapOf<Int, MutableList<Int>>()
+                        val hrvByBin = linkedMapOf<Int, MutableList<Int>>()
+                        telePts.forEach { s ->
+                            val offset = ((s.ts - startMs) / 60_000L).toInt().coerceIn(0, durMin)
+                            val binMin = (offset / 15) * 15
+                            if (s.hr in 32..145) {
+                                hrByBin.getOrPut(binMin) { mutableListOf() }.add(s.hr)
+                            }
+                            if (s.hrvMs != null && s.hrvMs in 5..220) {
+                                hrvByBin.getOrPut(binMin) { mutableListOf() }.add(s.hrvMs)
+                            }
+                        }
+                        if (hrByBin.size >= 3) {
+                            hrSeries = hrByBin.entries.sortedBy { it.key }.map { (binMin, list) ->
+                                val sorted = list.sorted()
+                                SleepHrPoint(
+                                    offsetMin = binMin,
+                                    hr = sorted[sorted.size / 2],
+                                    minHr = sorted.first(),
+                                    maxHr = sorted.last()
+                                )
+                            }
+                            enriched = true
+                            if (source == "Watch Sensor Hub") source = "Watch Telemetry"
+                        }
+                        // Only backfill HRV from telemetry if HRV actually varied overnight (not a single frozen cached value)
+                        val distinctHrv = telePts.mapNotNull { it.hrvMs }.filter { it in 5..220 }.toSet()
+                        if (hrvSeries.size < 2 && hrvByBin.size >= 3 && distinctHrv.size >= 3) {
+                            hrvSeries = hrvByBin.entries.sortedBy { it.key }.map { (binMin, list) ->
+                                SleepHrvPoint(offsetMin = binMin, hrvMs = list.average().toInt())
+                            }
+                            enriched = true
+                        }
                     }
                 }
 
