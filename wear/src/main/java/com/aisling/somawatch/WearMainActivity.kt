@@ -166,10 +166,23 @@ class WearMainActivity : ComponentActivity() {
         override fun onEnterAmbient(ambientDetails: AmbientLifecycleObserver.AmbientDetails) {
             isAmbientState.value = true
             ambientBurnInTick.value += 1
+            // Ambient mode is non-interactive: stop live mic preview & mark UI backgrounded
+            // so OvernightSleepLogger and low-power passive monitoring NEVER get blocked!
+            SomaNoiseMonitor.stopForegroundPreview()
+            SomaBiometricsEngine.setForegroundUiVisible(this@WearMainActivity, false)
+            // Keep Ambient stay-on-screen ONLY during active workouts/Dance/HRR;
+            // when IDLE on the home screen, return cleanly to watch face so we don't pin the app for 21h!
+            if (SomaBiometricsEngine.state.value.phase == WorkoutPhase.IDLE) {
+                finish()
+            }
         }
 
         override fun onExitAmbient() {
             isAmbientState.value = false
+            if (hasHrPermission(this@WearMainActivity)) {
+                SomaBiometricsEngine.setForegroundUiVisible(this@WearMainActivity, true)
+            }
+            SomaNoiseMonitor.startForegroundPreview(this@WearMainActivity)
         }
 
         override fun onUpdateAmbient() {
@@ -232,6 +245,11 @@ class WearMainActivity : ComponentActivity() {
             lastAutoOtaCheckMs = now
             checkOtaVersionAsync(applicationContext)
         }
+    }
+
+    override fun onPause() {
+        super.onPause()
+        SomaNoiseMonitor.stopForegroundPreview()
     }
 
     override fun onStop() {

@@ -141,7 +141,7 @@ object SomaNoiseMonitor {
             while (isActive) {
                 val intervalMs = if (_state.value.isMonitoring) 40_000L else 55_000L
                 delay(intervalMs)
-                if (!isVoiceRecordingActive && foregroundJob?.isActive != true) {
+                if (!isVoiceRecordingActive && foregroundJob?.isActive != true && !OvernightSleepLogger.isNightQuietMode) {
                     sampleAndUpdate(ctx, durationMs = 750L, triggerAlerts = _state.value.isMonitoring)
                 }
             }

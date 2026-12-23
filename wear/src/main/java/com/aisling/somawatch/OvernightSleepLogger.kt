@@ -400,7 +400,7 @@ object OvernightSleepLogger {
         }
 
         val bio = SomaBiometricsEngine.state.value
-        if (bio.phase != WorkoutPhase.IDLE || SomaBiometricsEngine.isUiForeground()) {
+        if (bio.phase != WorkoutPhase.IDLE) {
             return
         }
 
